@@ -104,6 +104,17 @@ export function CuratedCollections() {
             </Link>
           ))}
         </div>
+
+        {/* Explore All Collections CTA */}
+        <div className="text-center pt-4">
+          <Link
+            href="/collections"
+            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full border border-champagne text-xs uppercase tracking-widest font-medium text-charcoal hover:border-muted-gold hover:text-muted-gold transition-colors"
+          >
+            <span>Explore All Curated Edits</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
       </div>
     </section>
   );

@@ -3,12 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/*"
   ],
   "scripts": {
     "dev": "next dev",
+    "dev:backend": "npm --workspace=backend run dev",
     "build": "npm --workspace=akshpay run build && next build",
     "build:packages": "npm --workspace=akshpay run build",
+    "build:backend": "npm --workspace=backend run build",
+    "seed:backend": "npm --workspace=backend run seed",
+    "medusa": "npm --workspace=backend run medusa --",
     "start": "next start",
     "lint": "eslint",
     "format": "prettier --write .",
@@ -24,6 +29,7 @@
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@hookform/resolvers": "^7.0.3",
+    "@medusajs/js-sdk": "^2.23.0",
     "@prisma/client": "^6.19.3",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
