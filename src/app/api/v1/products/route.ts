@@ -6,6 +6,7 @@ import { productService } from "@/services/product.service";
 const productQuerySchema = z.object({
   categorySlug: z.string().optional(),
   subcategorySlug: z.string().optional(),
+  collectionSlug: z.string().optional(),
   minPrice: z.coerce.number().min(0).optional(),
   maxPrice: z.coerce.number().min(0).optional(),
   sortBy: z.enum(["featured", "price-asc", "price-desc", "newest", "rating"]).optional(),

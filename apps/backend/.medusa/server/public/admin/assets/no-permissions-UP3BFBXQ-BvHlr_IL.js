@@ -1,0 +1,1 @@
+export{s as Component}from"./index-BBcX93ER.js";

@@ -34,6 +34,9 @@ export interface ProductDTO {
   categorySlug?: string;
   subcategoryName?: string | null;
   subcategorySlug?: string | null;
+  collectionId?: string | null;
+  collectionSlug?: string | null;
+  collectionTitle?: string | null;
   title: string;
   slug: string;
   description: string;
@@ -70,9 +73,21 @@ export interface SubcategoryDTO {
   imageUrl?: string | null;
 }
 
+export interface CollectionDTO {
+  id: string;
+  title: string;
+  handle: string;
+  description?: string | null;
+  imageUrl?: string | null;
+  productCount?: number;
+  metadata?: Record<string, unknown>;
+  createdAt?: string;
+}
+
 export interface ProductFilterParams {
   categorySlug?: string;
   subcategorySlug?: string;
+  collectionSlug?: string;
   minPrice?: number;
   maxPrice?: number;
   sortBy?: "featured" | "popularity" | "price-asc" | "price-desc" | "newest" | "rating";

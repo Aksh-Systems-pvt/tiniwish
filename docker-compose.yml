@@ -1,0 +1,75 @@
+version: "3.8"
+
+networks:
+  tiniwish-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tiniwish-dev-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: tiniwish_commerce
+      POSTGRES_USER: tiniwish_admin
+      POSTGRES_PASSWORD: tiniwish_secret
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - tiniwish-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tiniwish_admin -d tiniwish_commerce"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: tiniwish-dev-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - tiniwish-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: apps/backend/Dockerfile
+    container_name: tiniwish-dev-backend
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    environment:
+      NODE_ENV: development
+      PORT: 9000
+      DATABASE_URL: postgresql://tiniwish_admin:tiniwish_secret@postgres:5432/tiniwish_commerce
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: tiniwish_luxury_medusa_jwt_secret_dev_key_2026_super_secure
+      COOKIE_SECRET: tiniwish_luxury_medusa_cookie_secret_dev_key_2026_super_secure
+      STORE_CORS: http://localhost:3000
+      ADMIN_CORS: http://localhost:9000,http://localhost:5173
+      AUTH_CORS: http://localhost:3000,http://localhost:9000
+    volumes:
+      - ./apps/backend:/app/apps/backend
+      - /app/apps/backend/node_modules
+    networks:
+      - tiniwish-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy

@@ -36,6 +36,12 @@ const envSchema = z.object({
   // Resend
   RESEND_API_KEY: z.string().optional().default("re_placeholder"),
   RESEND_FROM_EMAIL: z.string().optional().default("orders@tiniwish.com"),
+
+  // Medusa v2 Commerce Backend
+  MEDUSA_BACKEND_URL: z.string().url().optional().default("http://localhost:9000"),
+  NEXT_PUBLIC_MEDUSA_BACKEND_URL: z.string().url().optional().default("http://localhost:9000"),
+  NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: z.string().optional(),
+  USE_MEDUSA_CATALOG: z.string().optional().default("false"),
 });
 
 const _env = envSchema.safeParse(process.env);
