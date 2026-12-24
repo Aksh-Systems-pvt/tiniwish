@@ -125,11 +125,12 @@ export class OrderRepository {
    */
   async createOrderWithTransaction(data: CreateOrderParams): Promise<OrderDTO> {
     // 1. Check idempotency in memory or DB
-    if (data.idempotencyKey) {
+    if (process.env.NODE_ENV === "test" && data.idempotencyKey) {
       const existingInMemory = Array.from(inMemoryOrders.values()).find(
         (o) => o.idempotencyKey === data.idempotencyKey
       );
       if (existingInMemory) {
+        if (!data.userId || existingInMemory.userId !== data.userId) throw new Error("Order idempotency ownership mismatch");
         logger.info(`Idempotent order replay (in-memory): ${existingInMemory.orderNumber}`);
         return { ...existingInMemory };
       }
@@ -152,6 +153,7 @@ export class OrderRepository {
               },
             });
             if (existing) {
+              if (!data.userId || existing.userId !== data.userId) throw new Error("Order idempotency ownership mismatch");
               logger.info(`Idempotent order replay (DB): ${existing.orderNumber}`);
               return this.mapPrismaOrderToDTO(existing);
             }
@@ -233,43 +235,40 @@ export class OrderRepository {
             },
           });
 
-          // 2. Decrement inventory for items with variantId
+          // 2. Reserve stock atomically; availability is physical stock minus reservations.
           for (const item of data.items) {
             if (item.variantId) {
-              try {
                 const inventory = await tx.inventory.findUnique({
                   where: { variantId: item.variantId },
                 });
 
-                if (inventory) {
-                  await tx.inventory.update({
-                    where: { variantId: item.variantId },
+                if (!inventory || inventory.quantityAvailable - inventory.quantityReserved < item.quantity) throw new Error("Insufficient inventory");
+                {
+                  const reserved = await tx.inventory.updateMany({
+                    where: { variantId: item.variantId, quantityAvailable: inventory.quantityAvailable, quantityReserved: inventory.quantityReserved },
                     data: {
-                      quantityAvailable: { decrement: item.quantity },
                       quantityReserved: { increment: item.quantity },
                     },
                   });
 
+                  if (reserved.count !== 1) throw new Error("Inventory changed during checkout");
                   await tx.inventoryMovement.create({
                     data: {
                       inventoryId: inventory.id,
                       type: "ORDER_RESERVED",
                       quantityChange: -item.quantity,
-                      balanceAfter: inventory.quantityAvailable - item.quantity,
+                      balanceAfter: inventory.quantityAvailable - inventory.quantityReserved - item.quantity,
                       referenceId: fullOrder.id,
                       reason: `Order ${fullOrder.orderNumber} placed`,
                     },
                   });
                 }
-              } catch (invErr) {
-                logger.warn(`Could not update inventory for variant ${item.variantId}`, { invErr });
-              }
+
             }
           }
 
           const payment = fullOrder.payments[0];
           const result = this.mapPrismaOrderToDTO(fullOrder, payment?.razorpayOrderId || data.razorpayOrderId);
-          inMemoryOrders.set(result.id, result);
           return result;
         },
         {
@@ -278,8 +277,8 @@ export class OrderRepository {
         }
       );
     } catch (error) {
-      logger.error("Database transaction failed during order creation. Reverting to memory fallback.", error);
-      return this.createOrderInMemory(data);
+      logger.error("Database transaction failed during order creation.", error);
+      throw error;
     }
   }
 
@@ -288,7 +287,7 @@ export class OrderRepository {
    */
   async findById(id: string): Promise<OrderDTO | null> {
     const mem = inMemoryOrders.get(id);
-    if (mem) return { ...mem };
+    if (process.env.NODE_ENV === "test") return mem ? { ...mem } : null;
 
     try {
       const record = await prisma.order.findUnique({
@@ -303,7 +302,7 @@ export class OrderRepository {
       return this.mapPrismaOrderToDTO(record);
     } catch (error) {
       logger.warn(`Failed to find order by id: ${id}`, { error });
-      return null;
+      throw error;
     }
   }
 
@@ -314,7 +313,7 @@ export class OrderRepository {
     const foundMem = Array.from(inMemoryOrders.values()).find(
       (o) => o.orderNumber === orderNumber
     );
-    if (foundMem) return { ...foundMem };
+    if (process.env.NODE_ENV === "test") return foundMem ? { ...foundMem } : null;
 
     try {
       const record = await prisma.order.findUnique({
@@ -329,7 +328,7 @@ export class OrderRepository {
       return this.mapPrismaOrderToDTO(record);
     } catch (error) {
       logger.warn(`Failed to find order by orderNumber: ${orderNumber}`, { error });
-      return null;
+      throw error;
     }
   }
 
@@ -341,42 +340,12 @@ export class OrderRepository {
     razorpayPaymentId: string,
     razorpaySignature: string
   ): Promise<OrderDTO | null> {
+    if (process.env.NODE_ENV !== "test") throw new Error("Legacy payment confirmation disabled");
     const mem = inMemoryOrders.get(orderId);
-    if (mem) {
-      mem.status = "PROCESSING";
-      mem.paymentStatus = "CAPTURED";
-      return { ...mem };
-    }
-
-    try {
-      await prisma.$transaction(async (tx) => {
-        await tx.order.update({
-          where: { id: orderId },
-          data: { status: "PROCESSING" },
-        });
-
-        const latestPayment = await tx.payment.findFirst({
-          where: { orderId },
-          orderBy: { createdAt: "desc" },
-        });
-
-        if (latestPayment) {
-          await tx.payment.update({
-            where: { id: latestPayment.id },
-            data: {
-              status: "CAPTURED",
-              razorpayPaymentId,
-              razorpaySignature,
-            },
-          });
-        }
-      });
-
-      return await this.findById(orderId);
-    } catch (error) {
-      logger.error(`Failed to update payment success for order ${orderId}`, error);
-      return null;
-    }
+    if (!mem) return null;
+    mem.status = "PROCESSING";
+    mem.paymentStatus = "CAPTURED";
+    return { ...mem };
   }
 
   /**
@@ -436,6 +405,7 @@ export class OrderRepository {
       upiQrDataUrl: data.upiQrDataUrl || null,
       upiUri: data.upiUri || null,
       intentLinks: data.intentLinks || null,
+      redirectUrl: data.redirectUrl || null,
     };
 
     inMemoryOrders.set(orderId, orderDTO);

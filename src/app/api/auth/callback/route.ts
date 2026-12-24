@@ -1,3 +1,4 @@
+import { safeRedirectPath } from "@/lib/safe-redirect";
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { authService } from "@/services/auth.service";
@@ -6,7 +7,7 @@ import { logger } from "@/lib/logger";
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
-  const next = searchParams.get("next") || "/account";
+  const next = safeRedirectPath(searchParams.get("next"));
 
   if (code) {
     try {

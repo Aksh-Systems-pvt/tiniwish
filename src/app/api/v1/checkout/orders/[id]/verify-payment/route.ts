@@ -36,9 +36,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       updatedOrder = await checkoutService.verifyPayment(
         id,
         {
-          razorpayPaymentId: validated.razorpayPaymentId || `pay_sim_${Date.now()}`,
-          razorpayOrderId: validated.razorpayOrderId || "order_sim_123",
-          razorpaySignature: validated.razorpaySignature || "mock_signature_valid",
+          razorpayPaymentId: validated.razorpayPaymentId,
+          razorpayOrderId: validated.razorpayOrderId,
+          razorpaySignature: validated.razorpaySignature,
         },
         authUser
       );

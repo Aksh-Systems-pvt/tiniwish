@@ -3,6 +3,18 @@ import { loadEnv, defineConfig } from "@medusajs/framework/utils";
 // Load environment variables based on NODE_ENV
 loadEnv(process.env.NODE_ENV || "development", process.cwd());
 
+const isProduction = process.env.NODE_ENV === "production";
+
+if (isProduction) {
+  for (const name of ["DATABASE_URL", "JWT_SECRET", "COOKIE_SECRET"]) {
+    const value = process.env[name];
+    if (!value || /placeholder|tiniwish_secret|dev_key/i.test(value) || (name !== "DATABASE_URL" && value.length < 32)) {
+      throw new Error(`Missing or unsafe production configuration: ${name}`);
+    }
+  }
+  if (process.env.JWT_SECRET === process.env.COOKIE_SECRET) throw new Error("Use distinct JWT and cookie secrets");
+}
+
 const DATABASE_URL =
   process.env.DATABASE_URL ||
   "postgresql://tiniwish_admin:tiniwish_secret@localhost:5432/tiniwish_commerce";
@@ -16,7 +28,7 @@ module.exports = defineConfig({
   projectConfig: {
     databaseUrl: DATABASE_URL,
     databaseDriverOptions: isRemoteDb
-      ? { connection: { ssl: { rejectUnauthorized: false } } }
+      ? { connection: { ssl: { rejectUnauthorized: true } } }
       : {},
     ...(REDIS_URL ? { redisUrl: REDIS_URL } : {}),
     http: {

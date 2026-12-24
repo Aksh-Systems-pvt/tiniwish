@@ -1,7 +1,5 @@
-import crypto from "crypto";
 import { orderRepository, CreateOrderParams } from "@/repositories/order.repository";
 import { addressRepository } from "@/repositories/address.repository";
-import { userRepository } from "@/repositories/user.repository";
 import { cartRepository } from "@/repositories/cart.repository";
 import { productRepository } from "@/repositories/product.repository";
 import { pincodeService } from "@/features/shipping/pincode.service";
@@ -193,7 +191,7 @@ export class CheckoutService {
     let redirectUrl: string | null = null;
 
     if (paymentMethod === "RAZORPAY") {
-      razorpayOrderId = `order_rzp_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+      throw new BadRequestError("Razorpay is disabled until its provider integration is verified");
     } else if (paymentMethod === "UPI") {
       try {
         const upiProvider = paymentProviderRegistry.getProviderForMethod("UPI");
@@ -217,22 +215,12 @@ export class CheckoutService {
         upiUri = upiRes.upiUri || null;
         intentLinks = upiRes.intentLinks || null;
       } catch (upiErr) {
-        logger.warn("Could not pre-generate UPI QR code during order placement", { upiErr });
+        throw upiErr;
       }
     }
 
-    // 8. Construct CreateOrderParams (linking by authUser or registered customer email)
-    let resolvedUserId = authUser?.id || null;
-    if (!resolvedUserId && customer.email) {
-      try {
-        const existingUser = await userRepository.findByEmail(customer.email);
-        if (existingUser) {
-          resolvedUserId = existingUser.id;
-        }
-      } catch (err) {
-        logger.warn("Could not match user by email during order creation", { err });
-      }
-    }
+    // Only an authenticated identity establishes order ownership.
+    const resolvedUserId = authUser?.id || null;
 
     const orderParams: CreateOrderParams = {
       idempotencyKey,
@@ -322,45 +310,7 @@ export class CheckoutService {
     authUser?: AuthUser | null
   ): Promise<OrderDTO> {
     assertCommerceTestOnly();
-    const razorpayPaymentId = paymentData.razorpayPaymentId || `pay_sim_${Date.now()}`;
-    const razorpayOrderId = paymentData.razorpayOrderId || "order_sim_123";
-    const razorpaySignature = paymentData.razorpaySignature || "mock_signature_valid";
-
-    const order = await orderRepository.findById(orderId);
-    if (!order) {
-      throw new NotFoundError(`Order with ID '${orderId}' not found`);
-    }
-
-    if (authUser && order.userId && order.userId !== authUser.id) {
-      throw new UnauthorizedError("You are not authorized to modify this order");
-    }
-
-    // Verify HMAC SHA256 Signature
-    const secret = process.env.RAZORPAY_KEY_SECRET;
-    const isMock = !secret || secret.includes("placeholder");
-
-    if (!isMock) {
-      const generatedSignature = crypto
-        .createHmac("sha256", secret)
-        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-        .digest("hex");
-
-      if (generatedSignature !== razorpaySignature) {
-        throw new BadRequestError("Invalid payment signature verification failed");
-      }
-    }
-
-    const updatedOrder = await orderRepository.updatePaymentSuccess(
-      orderId,
-      razorpayPaymentId,
-      razorpaySignature
-    );
-
-    if (!updatedOrder) {
-      throw new Error("Failed to record payment verification");
-    }
-
-    return updatedOrder;
+    throw new BadRequestError("Razorpay is disabled until its provider integration is verified");
   }
 
   /**
@@ -380,12 +330,12 @@ export class CheckoutService {
       throw new NotFoundError(`Order with ID '${orderId}' not found`);
     }
 
-    if (authUser && order.userId && order.userId !== authUser.id) {
+    if (!authUser || !order.userId || order.userId !== authUser.id) {
       throw new UnauthorizedError("You are not authorized to modify this order");
     }
 
-    const txId = transactionId || `upi_tx_${Date.now()}`;
-    return await paymentService.confirmPayment(order.id, txId, "AKSHPAY_PHONEPE");
+    if (order.paymentMethod !== "UPI") throw new BadRequestError("Order is not a UPI order");
+    return await paymentService.confirmPayment(order.id, transactionId);
   }
 
   /**

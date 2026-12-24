@@ -1,10 +1,11 @@
+import { safeRedirectPath } from "@/lib/safe-redirect";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import crypto from "crypto";
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
-  const next = searchParams.get("next") || "/account";
+  const next = safeRedirectPath(searchParams.get("next"));
 
   const clientId = process.env.GOOGLE_CLIENT_ID || process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   if (!clientId) {
@@ -22,7 +23,7 @@ export async function GET(request: Request) {
 
   // Store in secure httpOnly cookie for CSRF verification
   const cookieStore = await cookies();
-  cookieStore.set("google_oauth_state", stateToken, {
+  cookieStore.set("google_oauth_state", statePayload, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",

@@ -1,8 +1,8 @@
 import { AppError } from "@/lib/errors";
 
 /**
- * Temporary release gate. The current commerce mutations are simulations and
- * are not safe for a deployed store. Only isolated automated tests may use
+ * Temporary release gate. The commerce mutations have not completed
+ * provider, database, and concurrency acceptance testing. Only isolated automated tests may use
  * them. Remove this gate in a reviewed change after durable verified payment,
  * inventory, idempotency, and guest authorization are proven.
  */

@@ -1,8 +1,6 @@
 import {
   UPIPay,
   rupeesToPaise,
-  generateUPIQR,
-  buildIntentLinks,
   UPIPayError,
   WebhookVerificationError,
 } from "akshpay";
@@ -21,6 +19,7 @@ import {
   PaymentRefundResult,
 } from "../types";
 import { logger } from "@/lib/logger";
+import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 
 interface AkshPayAdapterConfig {
   provider: "phonepe" | "paytm";
@@ -44,21 +43,17 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
 
   private client: UPIPay | null = null;
   private readonly providerType: "phonepe" | "paytm";
-  private readonly defaultVpa: string;
-  private readonly defaultMerchantName: string;
+  private merchantId?: string;
 
   constructor(config?: AkshPayAdapterConfig) {
     const providerType = config?.provider || (process.env.AKSHPAY_PROVIDER === "paytm" ? "paytm" : "phonepe");
     this.providerType = providerType;
     this.name = providerType === "paytm" ? "AKSHPAY_PAYTM" : "AKSHPAY_PHONEPE";
-    this.defaultVpa = config?.vpa || process.env.AKSHPAY_UPI_VPA || "tiniwish@ybl";
-    this.defaultMerchantName = config?.merchantName || process.env.AKSHPAY_MERCHANT_NAME || "TiniWish Luxury";
 
     const env =
       config?.environment ||
       (process.env.PHONEPE_ENV === "production" ||
-      process.env.AKSHPAY_ENV === "production" ||
-      process.env.NODE_ENV === "production"
+      process.env.AKSHPAY_ENV === "production"
         ? "production"
         : "sandbox");
 
@@ -67,18 +62,11 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
         if (providerType === "phonepe") {
           const merchantId =
             config?.credentials?.merchantId ||
-            process.env.PHONEPE_MERCHANT_ID ||
-            process.env.PHONEPE_CLIENTID ||
-            process.env.PHONEPE_CLIENT_ID ||
-            "MERCHANTUAT";
+            process.env.PHONEPE_MERCHANT_ID;
 
           let saltKey =
             config?.credentials?.saltKey ||
-            process.env.PHONEPE_SALT_KEY ||
-            process.env.PHONEPE_CLIENT_SECRET ||
-            process.env.PHONEPE_WEBHOOK ||
-            process.env.PHONEPE_WEBHOOK_SECRET ||
-            "ab1c2d3e-f4g5-6789-abcd-ef1234567890";
+            process.env.PHONEPE_SALT_KEY;
 
           // If a base64-encoded salt/secret key was passed, decode it if the decoded form is a valid hex/UUID string
           if (saltKey && !saltKey.includes("-") && saltKey.length > 36) {
@@ -94,9 +82,10 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
 
           const saltIndex =
             config?.credentials?.saltIndex ||
-            process.env.PHONEPE_SALT_INDEX ||
-            "1";
+            process.env.PHONEPE_SALT_INDEX;
 
+          if (!merchantId || !saltKey || !saltIndex) return;
+          this.merchantId = merchantId;
           this.client = new UPIPay({
             provider: "phonepe",
             environment: env,
@@ -116,6 +105,7 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
             !merchantId.includes("placeholder") &&
             !merchantKey.includes("placeholder")
           ) {
+            this.merchantId = merchantId;
             this.client = new UPIPay({
               provider: "paytm",
               environment: env,
@@ -136,76 +126,31 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
    * Creates a payment intent via AkshPay (Dynamic QR or Hosted PG Redirect).
    */
   async createPayment(input: CreatePaymentInput): Promise<PaymentCreationResult> {
+    assertCommerceTestOnly();
     const amountInPaise = input.amountInPaise || rupeesToPaise(input.amountInRupees);
-    const amountInRupees = input.amountInRupees || amountInPaise / 100;
-    const vpa = input.upiOptions?.vpa || this.defaultVpa;
-    const merchantName = input.upiOptions?.merchantName || this.defaultMerchantName;
-
-    // 1. If dynamic QR flow requested or no hosted client, generate instant NPCI QR & deep links
-    const shouldGenerateQR = input.upiOptions?.generateQR !== false;
-    let qrDataUrl: string | undefined;
-    let upiUri: string | undefined;
-    let intentLinks: PaymentCreationResult["intentLinks"] | undefined;
-
-    if (shouldGenerateQR) {
-      try {
-        const qrResponse = await generateUPIQR({
-          vpa,
-          name: merchantName,
-          amount: amountInRupees,
-          orderId: input.orderNumber,
-          note: `Payment for order ${input.orderNumber}`,
-          mode: "fixed",
-        });
-
-        qrDataUrl = qrResponse.qrImage;
-        upiUri = qrResponse.upiUri;
-        intentLinks = buildIntentLinks(qrResponse.upiUri);
-      } catch (qrErr) {
-        logger.warn("Failed to generate dynamic UPI QR", { qrErr });
-      }
+    if (!this.client) throw new Error("UPI provider is not configured");
+    if (!Number.isSafeInteger(amountInPaise) || amountInPaise <= 0 || input.currency !== "INR") {
+      throw new Error("Invalid payment amount or currency");
     }
-
-    // 2. If hosted PSP client is available, also obtain payment redirect URL
-    let redirectUrl: string | undefined;
-    let providerTransactionId: string | undefined;
-    let rawResponse: Record<string, unknown> | undefined;
-
-    if (this.client) {
-      try {
-        const pspResponse = await this.client.createPayment({
-          orderId: input.orderNumber,
-          amount: amountInPaise,
-          customerPhone: input.customer.phone,
-          customerEmail: input.customer.email,
-          redirectUrl: input.returnUrl || "https://tiniwish.com/checkout/confirmation",
-          callbackUrl: input.callbackUrl || "https://tiniwish.com/api/v1/checkout/webhook/akshpay",
-        });
-
-        redirectUrl = pspResponse.paymentUrl;
-        providerTransactionId = pspResponse.providerTransactionId;
-        rawResponse = pspResponse.rawResponse as Record<string, unknown>;
-      } catch (pspErr) {
-        // If hosted gateway call fails (e.g. sandbox offline), the dynamic NPCI QR remains a valid zero-commission payment option
-        logger.warn("AkshPay hosted payment creation skipped or unavailable; using UPI QR fallback", {
-          pspErr,
-        });
-      }
+    const pspResponse = await this.client.createPayment({
+      orderId: input.orderNumber,
+      amount: amountInPaise,
+      customerPhone: input.customer.phone,
+      customerEmail: input.customer.email,
+      redirectUrl: input.returnUrl || "https://tiniwish.com/checkout/payment",
+      callbackUrl: input.callbackUrl || "https://tiniwish.com/api/v1/checkout/webhook/akshpay",
+    });
+    if (!pspResponse.success || !pspResponse.paymentUrl || new URL(pspResponse.paymentUrl).protocol !== "https:") {
+      throw new Error("UPI provider did not create a hosted payment");
     }
-
     return {
       success: true,
       provider: this.name,
       providerReferenceId: input.orderNumber,
-      providerTransactionId,
       amountInPaise,
-      currency: input.currency || "INR",
+      currency: "INR",
       status: "INITIATED",
-      redirectUrl,
-      qrDataUrl,
-      upiUri,
-      intentLinks,
-      rawResponse,
+      redirectUrl: pspResponse.paymentUrl,
     };
   }
 
@@ -224,13 +169,20 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
     }
 
     try {
-      const response = await this.client.checkStatus(input.providerReferenceId);
-      const status = this.mapStatus(response.status);
+      const response = await this.client.checkStatus(input.providerReferenceId, { expectedAmount: input.expectedAmountInPaise });
+      // Require an explicit order and merchant identity from the PSP response,
+      // rather than accepting the SDK's fallback to the requested order ID.
+      const raw = response.rawResponse as { success?: boolean; data?: { merchantId?: string; merchantTransactionId?: string }; body?: { mid?: string; orderId?: string } };
+      const reference = this.providerType === "phonepe" ? raw?.data?.merchantTransactionId : raw?.body?.orderId;
+      const merchant = this.providerType === "phonepe" ? raw?.data?.merchantId : raw?.body?.mid;
+      const status = response.success && reference === input.providerReferenceId && merchant === this.merchantId &&
+        this.merchantId && (this.providerType !== "phonepe" || raw?.success === true)
+        ? this.mapStatus(response.status) : "FAILED";
       const amountInPaise = response.amount ?? 0;
 
       return {
         status,
-        providerReferenceId: input.providerReferenceId,
+        providerReferenceId: reference || "",
         providerTransactionId: response.transactionId,
         amountInPaise,
         currency: "INR",
@@ -303,7 +255,8 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
       }
 
       const status = this.mapStatus(event.status);
-      const eventId = event.transactionId || `${event.orderId}_${Date.now()}`;
+      if (!event.transactionId || !event.orderId) throw new Error("Missing provider event identifiers");
+      const eventId = `${this.name}:${event.transactionId}:${status}`;
 
       return {
         isValid: true,
@@ -339,6 +292,7 @@ export class AkshPayUPIAdapter implements IPaymentProvider {
    * Refunds payment via AkshPay PSP API (where supported).
    */
   async refund(input: RefundPaymentInput): Promise<PaymentRefundResult> {
+    assertCommerceTestOnly();
     if (!this.client) {
       return {
         success: false,

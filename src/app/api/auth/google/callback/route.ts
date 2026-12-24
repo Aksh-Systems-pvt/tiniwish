@@ -1,3 +1,4 @@
+import { safeRedirectPath } from "@/lib/safe-redirect";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -36,14 +37,12 @@ export async function GET(request: Request) {
     cookieStore.delete("google_oauth_state");
 
     const decodedState = JSON.parse(Buffer.from(state, "base64url").toString("utf-8"));
-    if (!storedToken || storedToken !== decodedState.token) {
+    if (!storedToken || storedToken !== state) {
       logger.error("Google OAuth CSRF state verification mismatch");
       return NextResponse.redirect(`${origin}/login?error=invalid_oauth_state`);
     }
 
-    if (decodedState.next && typeof decodedState.next === "string" && decodedState.next.startsWith("/")) {
-      nextUrl = decodedState.next;
-    }
+    nextUrl = safeRedirectPath(decodedState.next);
   } catch (err) {
     logger.error("Failed to decode Google OAuth state payload", err);
     return NextResponse.redirect(fallbackRedirect);
@@ -75,7 +74,7 @@ export async function GET(request: Request) {
 
     const tokenData = await tokenRes.json();
     if (!tokenRes.ok || !tokenData.access_token) {
-      logger.error("Google token exchange failed", { tokenData });
+      logger.error("Google token exchange failed");
       return NextResponse.redirect(fallbackRedirect);
     }
 
@@ -86,7 +85,7 @@ export async function GET(request: Request) {
 
     const googleUser = (await userRes.json()) as GoogleUserInfo;
     if (!userRes.ok || !googleUser.email) {
-      logger.error("Failed to retrieve Google user profile", { googleUser });
+      logger.error("Failed to retrieve Google user profile");
       return NextResponse.redirect(fallbackRedirect);
     }
 

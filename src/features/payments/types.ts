@@ -65,6 +65,7 @@ export interface PaymentCreationResult {
 }
 
 export interface CheckPaymentStatusInput {
+  expectedAmountInPaise?: number;
   orderId: string;
   providerReferenceId: string;
   providerTransactionId?: string;
