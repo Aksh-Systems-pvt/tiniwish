@@ -186,12 +186,16 @@ describe("CheckoutService Unit Tests", () => {
       items: sampleItems,
     };
 
-    const created = await checkoutService.createOrder(orderReq);
+    const owner = { id: "owner_lookup", email: "pooja@example.com", role: "CUSTOMER" as const };
+    const created = await checkoutService.createOrder(orderReq, owner);
 
-    const foundById = await checkoutService.getOrder(created.id);
+    await expect(checkoutService.getOrder(created.id)).rejects.toMatchObject({ statusCode: 401 });
+    await expect(checkoutService.getOrder(created.id, { ...owner, id: "other" })).rejects.toMatchObject({ statusCode: 404 });
+    const foundById = await checkoutService.getOrder(created.id, owner);
     expect(foundById.orderNumber).toBe(created.orderNumber);
 
-    const foundByNumber = await checkoutService.getOrder(created.orderNumber);
+    expect(foundById.idempotencyKey).toBeUndefined();
+    const foundByNumber = await checkoutService.getOrder(created.orderNumber, owner);
     expect(foundByNumber.id).toBe(created.id);
   });
 });

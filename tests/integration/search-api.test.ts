@@ -111,7 +111,17 @@ describe("Product Search API v1 Integration Tests", () => {
   });
 
   it("GET /api/v1/admin/analytics/search returns administrative search metrics", async () => {
-    const request = new Request("http://localhost/api/v1/admin/analytics/search?days=30");
+    const url = "http://localhost/api/v1/admin/analytics/search?days=30";
+    const headers = {
+      "x-mock-user-id": "analytics_admin",
+      "x-mock-user-email": "admin@example.com",
+      "x-mock-user-role": "ADMIN",
+    };
+    expect((await adminAnalyticsEndpoint(new Request(url))).status).toBe(401);
+    expect((await adminAnalyticsEndpoint(new Request(url, {
+      headers: { ...headers, "x-mock-user-role": "CUSTOMER" },
+    }))).status).toBe(403);
+    const request = new Request(url, { headers });
     const response = await adminAnalyticsEndpoint(request);
 
     expect(response.status).toBe(200);

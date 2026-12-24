@@ -18,6 +18,7 @@ import { orderRepository } from "@/repositories/order.repository";
 import { rupeesToPaise } from "akshpay";
 import { BadRequestError, NotFoundError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
+import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { OrderDTO } from "@/types/checkout";
 
 export interface InitiatePaymentParams {
@@ -78,6 +79,7 @@ export class PaymentService {
    * Guarantees idempotency to prevent duplicate payment attempts.
    */
   async initiatePayment(params: InitiatePaymentParams): Promise<PaymentCreationResult> {
+    assertCommerceTestOnly();
     const { orderId, paymentMethod, idempotencyKey, returnUrl, callbackUrl, upiOptions } = params;
 
     // 1. Fetch order
@@ -154,6 +156,7 @@ export class PaymentService {
     providerTransactionId?: string,
     providerName?: PaymentProviderName
   ): Promise<OrderDTO> {
+    assertCommerceTestOnly();
     const order = await orderRepository.findById(orderId);
     if (!order) {
       throw new NotFoundError(`Order with ID '${orderId}' not found`);
@@ -200,6 +203,7 @@ export class PaymentService {
     providerName: PaymentProviderName,
     input: VerifyWebhookInput
   ): Promise<WebhookVerificationResult> {
+    assertCommerceTestOnly();
     const provider = paymentProviderRegistry.getProvider(providerName);
 
     // 1. Verify webhook cryptographically using the provider adapter

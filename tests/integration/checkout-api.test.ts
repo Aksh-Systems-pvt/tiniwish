@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST as calculateFinancials } from "@/app/api/v1/checkout/calculate/route";
 import { POST as placeOrder } from "@/app/api/v1/checkout/orders/route";
@@ -11,7 +11,20 @@ import { orderRepository } from "@/repositories/order.repository";
 describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
   beforeEach(() => {
     orderRepository.clearInMemory();
+    // Never transmit fixture customer data or merchant credentials to a PSP.
+    // The transport is fully replaced, including unexpected outbound requests.
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      Response.json({
+        success: true,
+        data: {
+          merchantTransactionId: "sandbox_fixture",
+          instrumentResponse: { redirectInfo: { url: "https://payment.example.invalid" } },
+        },
+      })
+    ));
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   const validAddress = {
     fullName: "Sunita Kapoor",
@@ -154,10 +167,15 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
   });
 
   it("GET /api/v1/checkout/orders/[id] and verify-payment confirms purchase", async () => {
-    // 1. Place Razorpay order
+    // 1. Place an authenticated simulated Razorpay order
+    const ownerHeaders = {
+      "x-mock-user-id": "checkout_owner",
+      "x-mock-user-email": "sunita@example.com",
+      "x-mock-user-role": "CUSTOMER",
+    };
     const placeReq = new NextRequest("http://localhost/api/v1/checkout/orders", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...ownerHeaders },
       body: JSON.stringify({
         idempotencyKey: "verify_pay_order_key_003",
         customer: {
@@ -175,7 +193,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
     const orderData = (await placeRes.json()).data;
 
     // 2. Fetch order by orderNumber
-    const getReq = new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`);
+    const getReq = new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`, { headers: ownerHeaders });
     const getRes = await getOrder(getReq, {
       params: Promise.resolve({ id: orderData.orderNumber }),
     });
@@ -183,6 +201,21 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
     expect(getRes.status).toBe(200);
     const getJson = await getRes.json();
     expect(getJson.data.id).toBe(orderData.id);
+    expect(getJson.data.idempotencyKey).toBeUndefined();
+    expect(getRes.headers.get("cache-control")).toBe("private, no-store");
+
+    const anonymous = await getOrder(
+      new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`),
+      { params: Promise.resolve({ id: orderData.orderNumber }) }
+    );
+    expect(anonymous.status).toBe(401);
+    const other = await getOrder(
+      new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`, {
+        headers: { ...ownerHeaders, "x-mock-user-id": "different_customer" },
+      }),
+      { params: Promise.resolve({ id: orderData.orderNumber }) }
+    );
+    expect(other.status).toBe(404);
 
     // 3. Verify payment
     const verifyReq = new NextRequest(

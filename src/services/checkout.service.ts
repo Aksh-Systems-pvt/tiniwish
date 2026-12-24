@@ -7,7 +7,8 @@ import { productRepository } from "@/repositories/product.repository";
 import { pincodeService } from "@/features/shipping/pincode.service";
 import { paymentProviderRegistry } from "@/features/payments/payment-provider.registry";
 import { paymentService } from "@/features/payments/payment.service";
-import { rupeesToPaise, generateUPIQR, buildIntentLinks } from "akshpay";
+import { rupeesToPaise } from "akshpay";
+import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { calculateCartFinancials, CouponRule } from "@/lib/cart-calculations";
 import {
   CheckoutCalculationDTO,
@@ -135,6 +136,7 @@ export class CheckoutService {
     authUser?: AuthUser | null,
     cartContext?: ResolvedCartContext
   ): Promise<OrderDTO> {
+    assertCommerceTestOnly();
     const {
       idempotencyKey,
       customer,
@@ -319,6 +321,7 @@ export class CheckoutService {
     paymentData: VerifyPaymentRequestDTO,
     authUser?: AuthUser | null
   ): Promise<OrderDTO> {
+    assertCommerceTestOnly();
     const razorpayPaymentId = paymentData.razorpayPaymentId || `pay_sim_${Date.now()}`;
     const razorpayOrderId = paymentData.razorpayOrderId || "order_sim_123";
     const razorpaySignature = paymentData.razorpaySignature || "mock_signature_valid";
@@ -368,6 +371,7 @@ export class CheckoutService {
     transactionId?: string,
     authUser?: AuthUser | null
   ): Promise<OrderDTO> {
+    assertCommerceTestOnly();
     let order = await orderRepository.findById(orderId);
     if (!order) {
       order = await orderRepository.findByOrderNumber(orderId);
@@ -391,42 +395,32 @@ export class CheckoutService {
     identifier: string,
     authUser?: AuthUser | null
   ): Promise<OrderDTO> {
-    let order = await orderRepository.findById(identifier);
-    if (!order) {
-      order = await orderRepository.findByOrderNumber(identifier);
+    // Guest order access remains disabled until verified guest ownership exists.
+    if (!authUser) {
+      throw new UnauthorizedError("Please sign in to view your order");
     }
 
-    if (!order) {
-      throw new NotFoundError(`Order '${identifier}' not found`);
+    const order =
+      (await orderRepository.findById(identifier)) ||
+      (await orderRepository.findByOrderNumber(identifier));
+
+    // Return the same response for absent and inaccessible orders to avoid
+    // disclosing whether another customer's order exists.
+    if (!order || (authUser.role !== "ADMIN" && order.userId !== authUser.id)) {
+      throw new NotFoundError("Order not found");
     }
 
-    // If order has an owner, verify ownership
-    if (order.userId && authUser && order.userId !== authUser.id && authUser.role !== "ADMIN") {
-      throw new UnauthorizedError("You do not have permission to view this order");
-    }
-
-    // If UPI payment is pending and QR code wasn't persisted, generate dynamically
-    if (order.paymentMethod === "UPI" && (!order.upiQrDataUrl || !order.intentLinks)) {
-      try {
-        const vpa = process.env.PHONEPE_MERCHANT_VPA || "merchant@upi";
-        const merchantName = process.env.PHONEPE_MERCHANT_NAME || "TiniWish Luxury Store";
-        const qrRes = await generateUPIQR({
-          vpa,
-          name: merchantName,
-          amount: Number(order.totalAmount),
-          orderId: order.orderNumber,
-          note: `Payment for order ${order.orderNumber}`,
-          mode: "fixed",
-        });
-        order.upiQrDataUrl = qrRes.qrImage;
-        order.upiUri = qrRes.upiUri;
-        order.intentLinks = buildIntentLinks(qrRes.upiUri);
-      } catch (err) {
-        logger.warn("Could not generate dynamic QR code in getOrder", { err });
-      }
-    }
-
-    return order;
+    // Do not surface stale payment instructions or internal replay keys.
+    return {
+      ...order,
+      idempotencyKey: undefined,
+      razorpayOrderId: undefined,
+      razorpayKeyId: undefined,
+      redirectUrl: undefined,
+      upiQrDataUrl: undefined,
+      upiUri: undefined,
+      intentLinks: undefined,
+    };
   }
 
   /**

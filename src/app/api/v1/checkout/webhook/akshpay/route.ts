@@ -1,6 +1,9 @@
+import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { NextRequest, NextResponse } from "next/server";
 import { paymentService } from "@/features/payments/payment.service";
 import { logger } from "@/lib/logger";
+import { AppError } from "@/lib/errors";
+import { handleApiError } from "@/lib/api-response";
 
 /**
  * POST /api/v1/checkout/webhook/akshpay
@@ -10,6 +13,7 @@ import { logger } from "@/lib/logger";
  */
 export async function POST(request: NextRequest) {
   try {
+    assertCommerceTestOnly();
     const rawBody = await request.text();
     let payload: Record<string, unknown> = {};
 
@@ -38,6 +42,7 @@ export async function POST(request: NextRequest) {
       status: verification.status,
     });
   } catch (error: unknown) {
+    if (error instanceof AppError) return handleApiError(error);
     const message = error instanceof Error ? error.message : "Webhook processing failed";
     logger.warn("AkshPay webhook handler rejected notification", { message });
 

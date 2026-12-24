@@ -1,3 +1,4 @@
+import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { NextRequest } from "next/server";
 import { checkoutService } from "@/services/checkout.service";
 import { getAuthUser } from "@/lib/auth";
@@ -14,6 +15,7 @@ interface RouteParams {
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
+    assertCommerceTestOnly();
     const { id } = await params;
     const body = await request.json().catch(() => ({}));
     const validated = verifyPaymentSchema.parse(body);

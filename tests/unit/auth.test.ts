@@ -3,7 +3,7 @@ import { getAuthUser, requireAuth, requireRole } from "@/lib/auth";
 import { UnauthorizedError, ForbiddenError } from "@/lib/errors";
 
 describe("Authentication & Authorization Utilities", () => {
-  it("extracts mock user in test/development environment", async () => {
+  it("extracts mock user only in test environment", async () => {
     const request = new Request("http://localhost/api/test", {
       headers: {
         "x-mock-user-id": "usr_test123",

@@ -693,10 +693,15 @@ export default function CheckoutPage() {
 
                 {/* Place Order CTA Button */}
                 <div className="pt-4 border-t border-champagne/30 space-y-3">
+                  {process.env.NODE_ENV !== "test" && (
+                    <p role="status" className="text-sm text-dark-brown">
+                      Ordering is temporarily unavailable. Your cart will remain available.
+                    </p>
+                  )}
                   <Button
                     type="button"
                     onClick={handlePlaceOrder}
-                    disabled={isLoading || isCalculating}
+                    disabled={process.env.NODE_ENV !== "test" || isLoading || isCalculating}
                     className="w-full bg-charcoal hover:bg-muted-gold text-white font-medium text-sm py-4 rounded-xl cursor-pointer shadow-subtle transition-all duration-200"
                   >
                     {isLoading ? (

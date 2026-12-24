@@ -18,9 +18,13 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
     const order = await checkoutService.getOrder(id, authUser);
 
-    return apiSuccess(order, "Order details retrieved successfully");
+    const response = apiSuccess(order, "Order details retrieved successfully");
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
   } catch (error) {
-    return handleApiError(error);
+    const response = handleApiError(error);
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
   }
 }
 
