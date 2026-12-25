@@ -1,9 +1,12 @@
+import { authGlobalLimit } from "@/lib/rate-limit";
+import { handleApiError } from "@/lib/api-response";
 import { safeRedirectPath } from "@/lib/safe-redirect";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import crypto from "crypto";
 
 export async function GET(request: Request) {
+  try { await authGlobalLimit("google-oauth"); } catch (error) { return handleApiError(error); }
   const { searchParams, origin } = new URL(request.url);
   const next = safeRedirectPath(searchParams.get("next"));
 

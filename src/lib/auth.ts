@@ -10,6 +10,7 @@ export interface AuthUser {
   role: Role;
   firstName?: string | null;
   lastName?: string | null;
+  aal?: "aal1" | "aal2" | null;
 }
 
 /**
@@ -30,6 +31,7 @@ export async function getAuthUser(request?: Request): Promise<AuthUser | null> {
         role: mockRole,
         firstName: "Test",
         lastName: "User",
+        aal: request.headers.get("x-mock-user-aal") === "aal1" ? "aal1" : "aal2",
       };
     }
   }
@@ -46,7 +48,9 @@ export async function getAuthUser(request?: Request): Promise<AuthUser | null> {
           if (!error && user) {
             const dbUser = await userRepository.findBySupabaseUid(user.id);
             if (dbUser && dbUser.isActive && !dbUser.deletedAt) {
+              const assurance = dbUser.role === "CUSTOMER" ? null : await supabase.auth.mfa.getAuthenticatorAssuranceLevel(token);
               return {
+                aal: assurance && !assurance.error && assurance.data?.currentLevel === "aal2" ? "aal2" : null,
                 id: dbUser.id,
                 email: dbUser.email,
                 role: dbUser.role,
@@ -59,6 +63,7 @@ export async function getAuthUser(request?: Request): Promise<AuthUser | null> {
           logger.warn("Failed to authenticate user via Bearer token", { error: String(err) });
         }
       }
+      return null;
     }
   }
 
@@ -69,7 +74,9 @@ export async function getAuthUser(request?: Request): Promise<AuthUser | null> {
     if (!error && user) {
       const dbUser = await userRepository.findBySupabaseUid(user.id);
       if (dbUser && dbUser.isActive && !dbUser.deletedAt) {
+        const assurance = dbUser.role === "CUSTOMER" ? null : await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
         return {
+          aal: assurance && !assurance.error && assurance.data?.currentLevel === "aal2" ? "aal2" : null,
           id: dbUser.id,
           email: dbUser.email,
           role: dbUser.role,
@@ -111,6 +118,10 @@ export async function requireRole(
     throw new ForbiddenError(
       `Permission denied. Required role(s): ${allowedRoles.join(", ")}`
     );
+  }
+
+  if (user.role !== "CUSTOMER" && user.aal !== "aal2") {
+    throw new ForbiddenError("Multi-factor authentication is required for staff access");
   }
 
   return user;

@@ -792,3 +792,12 @@ model SearchLog {
   @@index([createdAt])
   @@index([userId])
 }
+
+// Shared abuse-control buckets; no raw account identifiers are stored.
+model RateLimitBucket {
+  key       String   @id
+  count     Int
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}

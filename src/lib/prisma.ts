@@ -1,4 +1,7 @@
 import { PrismaClient } from "@prisma/client";
+import { assertStagingConfig } from "@/lib/staging-config";
+
+assertStagingConfig();
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;

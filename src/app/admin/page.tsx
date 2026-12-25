@@ -1,28 +1,17 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { userRepository } from "@/repositories/user.repository";
+import { getAuthUser } from "@/lib/auth";
 import { Shield, Users, ShoppingBag, Package, Key, ArrowLeft, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
 const ADMIN_ROLES = ["ADMIN", "STORE_MANAGER", "INVENTORY_MANAGER", "ORDER_MANAGER"];
 
 async function AdminContent() {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user: authUser },
-  } = await supabase.auth.getUser();
-
-  if (!authUser) {
-    redirect("/login?redirectTo=/admin");
-  }
-
-  const dbUser = await userRepository.findBySupabaseUid(authUser.id);
-
-  if (!dbUser || !ADMIN_ROLES.includes(dbUser.role) || !dbUser.isActive || dbUser.deletedAt !== null) {
-    redirect("/account?error=unauthorized_admin_access");
-  }
+  const dbUser = await getAuthUser();
+  if (!dbUser) redirect("/login?redirectTo=/admin");
+  if (!ADMIN_ROLES.includes(dbUser.role)) redirect("/account?error=unauthorized_admin_access");
+  if (dbUser.aal !== "aal2") redirect("/staff-mfa");
 
   return (
     <div className="min-h-screen bg-stone-100/70 p-6 sm:p-10">
