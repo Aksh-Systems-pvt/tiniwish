@@ -1,5 +1,5 @@
 import { ZodSchema } from "zod";
-import { ValidationError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/request-body";
 
 /**
  * Validates and extracts JSON body from an incoming HTTP Request.
@@ -9,13 +9,7 @@ export async function validateRequestBody<T>(
   request: Request,
   schema: ZodSchema<T>
 ): Promise<T> {
-  let body: unknown;
-
-  try {
-    body = await request.json();
-  } catch {
-    throw new ValidationError("Invalid JSON in request body");
-  }
+  const body = await readBoundedJson(request);
 
   const result = schema.safeParse(body);
   if (!result.success) {

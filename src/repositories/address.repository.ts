@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { CheckoutAddressDTO, AddressType } from "@/types/checkout";
-import { logger } from "@/lib/logger";
+import { randomUUID } from "node:crypto";
 
 interface InMemoryAddress extends CheckoutAddressDTO {
   id: string;
@@ -45,10 +45,7 @@ export class AddressRepository {
         isDefaultBilling: r.isDefaultBilling,
       }));
     } catch (error) {
-      logger.warn(`Failed to fetch addresses for user ${userId} from database`, { error });
-      return inMemoryAddresses
-        .filter((a) => a.userId === userId)
-        .map((a) => ({ ...a }));
+      throw error;
     }
   }
 
@@ -59,7 +56,7 @@ export class AddressRepository {
     userId: string,
     data: CheckoutAddressDTO
   ): Promise<CheckoutAddressDTO> {
-    const addressId = data.id || `addr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const addressId = randomUUID();
 
     if (process.env.NODE_ENV === "test") {
       const newAddr: InMemoryAddress = {
@@ -106,15 +103,7 @@ export class AddressRepository {
         isDefaultBilling: record.isDefaultBilling,
       };
     } catch (error) {
-      logger.warn(`Failed to create address in database for user ${userId}`, { error });
-      const fallbackAddr: InMemoryAddress = {
-        ...data,
-        id: addressId,
-        userId,
-        createdAt: new Date(),
-      };
-      inMemoryAddresses.push(fallbackAddr);
-      return { ...fallbackAddr };
+      throw error;
     }
   }
 
@@ -148,9 +137,7 @@ export class AddressRepository {
         isDefaultBilling: record.isDefaultBilling,
       };
     } catch (error) {
-      logger.warn(`Failed to find address ${id} in database`, { error });
-      const found = inMemoryAddresses.find((a) => a.id === id);
-      return found ? { ...found } : null;
+      throw error;
     }
   }
 

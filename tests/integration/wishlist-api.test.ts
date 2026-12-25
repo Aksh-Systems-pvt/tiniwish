@@ -8,8 +8,8 @@ import { POST as mergeWishlist } from "@/app/api/v1/wishlist/merge/route";
 import { WISHLIST_SESSION_COOKIE } from "@/lib/wishlist-session";
 
 describe("Wishlist API Integration Tests", () => {
-  const guestSessionA = "guest_api_session_alpha";
-  const guestSessionB = "guest_api_session_beta";
+  const guestSessionA = "guest_" + "c".repeat(64);
+  const guestSessionB = "guest_" + "d".repeat(64);
 
   const createReq = (
     url: string,
@@ -22,7 +22,6 @@ describe("Wishlist API Integration Tests", () => {
     const headers = new Headers();
     headers.set("Content-Type", "application/json");
     if (options.sessionToken) {
-      headers.set("x-wishlist-session", options.sessionToken);
       headers.set("cookie", `${WISHLIST_SESSION_COOKIE}=${options.sessionToken}`);
     }
 

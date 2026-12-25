@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@/lib/request-body";
 import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { NextRequest } from "next/server";
 import { checkoutService } from "@/services/checkout.service";
@@ -14,7 +15,7 @@ import { apiSuccess, handleApiError } from "@/lib/api-response";
 export async function POST(request: NextRequest) {
   try {
     assertCommerceTestOnly();
-    const body = await request.json().catch(() => ({}));
+    const body = await readBoundedJson(request);
     const validated = createOrderSchema.parse(body);
     const authUser = await getAuthUser(request);
     const cartContext = await resolveCartContext(request);

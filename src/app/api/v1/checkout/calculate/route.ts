@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@/lib/request-body";
 import { NextRequest } from "next/server";
 import { checkoutService } from "@/services/checkout.service";
 import { resolveCartContext } from "@/lib/cart-session";
@@ -11,7 +12,7 @@ import { apiSuccess, handleApiError } from "@/lib/api-response";
  */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
+    const body = await readBoundedJson(request);
     const validated = checkoutCalculationSchema.parse(body);
     const cartContext = await resolveCartContext(request);
 

@@ -49,8 +49,8 @@ export const checkoutAddressSchema = z.object({
 });
 
 export const checkoutCustomerSchema = z.object({
-  name: z.string().trim().min(2, "Name must be at least 2 characters"),
-  email: z.string().trim().email("Please enter a valid email address"),
+  name: z.string().trim().min(2, "Name must be at least 2 characters").max(80),
+  email: z.string().trim().max(254).email("Please enter a valid email address"),
   phone: z
     .string()
     .trim()
@@ -65,17 +65,18 @@ export const checkoutCalculationSchema = z.object({
     .string()
     .trim()
     .regex(INDIAN_PINCODE_REGEX, "Please provide a valid 6-digit PIN code"),
-  couponCode: z.string().trim().optional().nullable(),
+  couponCode: z.string().trim().max(64).optional().nullable(),
   paymentMethod: z.enum(["RAZORPAY", "COD", "UPI"]).default("RAZORPAY"),
   isGiftWrapped: z.boolean().optional(),
   items: z
     .array(
       z.object({
-        productId: z.string().min(1),
-        variantId: z.string().optional(),
-        quantity: z.number().int().min(1, "Quantity must be at least 1"),
+        productId: z.string().min(1).max(128),
+        variantId: z.string().max(128).optional(),
+        quantity: z.number().int().min(1, "Quantity must be at least 1").max(99),
       })
     )
+    .max(50)
     .optional(),
 });
 
@@ -83,18 +84,18 @@ export const createOrderSchema = z.object({
   idempotencyKey: z
     .string()
     .trim()
-    .min(8, "Idempotency key is required to prevent duplicate orders"),
+    .min(8, "Idempotency key is required to prevent duplicate orders").max(128),
   customer: checkoutCustomerSchema,
   shippingAddress: checkoutAddressSchema,
   billingAddress: checkoutAddressSchema.optional(),
   paymentMethod: z.enum(["RAZORPAY", "COD", "UPI"]),
-  couponCode: z.string().trim().optional().nullable(),
+  couponCode: z.string().trim().max(64).optional().nullable(),
   isGiftWrapped: z.boolean().optional(),
   giftOptions: z
     .object({
-      recipientName: z.string().trim().optional(),
-      senderName: z.string().trim().optional(),
-      message: z.string().trim().optional(),
+      recipientName: z.string().trim().max(80).optional(),
+      senderName: z.string().trim().max(80).optional(),
+      message: z.string().trim().max(500).optional(),
     })
     .optional()
     .nullable(),
@@ -102,20 +103,21 @@ export const createOrderSchema = z.object({
   items: z
     .array(
       z.object({
-        productId: z.string().min(1),
-        variantId: z.string().optional(),
-        quantity: z.number().int().min(1),
+        productId: z.string().min(1).max(128),
+        variantId: z.string().max(128).optional(),
+        quantity: z.number().int().min(1).max(99),
       })
     )
+    .max(50)
     .optional(),
 });
 
 export const verifyPaymentSchema = z.object({
   paymentMethod: z.enum(["RAZORPAY", "UPI"]).optional(),
-  razorpayPaymentId: z.string().optional(),
-  razorpayOrderId: z.string().optional(),
-  razorpaySignature: z.string().optional(),
-  transactionId: z.string().optional(),
-  upiReferenceId: z.string().optional(),
+  razorpayPaymentId: z.string().max(256).optional(),
+  razorpayOrderId: z.string().max(256).optional(),
+  razorpaySignature: z.string().max(256).optional(),
+  transactionId: z.string().max(256).optional(),
+  upiReferenceId: z.string().max(256).optional(),
 });
 

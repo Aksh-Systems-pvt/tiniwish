@@ -189,7 +189,6 @@ export class SearchRepository {
             attributes: (v.attributes as Record<string, string>) || {},
             mrp: Number(v.mrp),
             sellingPrice: Number(v.sellingPrice),
-            costPrice: v.costPrice ? Number(v.costPrice) : null,
             stockQuantity: 10,
             lowStockThreshold: 5,
             weightGrams: v.weightGrams,

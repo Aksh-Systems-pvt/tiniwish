@@ -412,12 +412,20 @@ export class CheckoutService {
 
       for (const cItem of clientItems) {
         const prod = await productRepository.findById(cItem.productId);
-        if (!prod) continue;
+        if (!prod) throw new BadRequestError("Unknown product in checkout");
 
-        const variant =
-          (cItem.variantId && prod.variants.find((v) => v.id === cItem.variantId)) ||
-          prod.variants.find((v) => v.isDefault) ||
-          prod.variants[0];
+        const variant = cItem.variantId
+          ? prod.variants.find((v) => v.id === cItem.variantId)
+          : prod.variants.find((v) => v.isDefault) || prod.variants[0];
+        if (!variant || !variant.isActive) throw new BadRequestError("Unknown or inactive variant in checkout");
+        if (!Number.isSafeInteger(cItem.quantity) || cItem.quantity < 1 || cItem.quantity > 99) throw new BadRequestError("Invalid item quantity");
+        const existing = verifiedItems.find(item => item.variantId === variant.id);
+        if (existing) {
+          existing.quantity += cItem.quantity;
+          if (existing.quantity > 99) throw new BadRequestError("Item quantity exceeds limit");
+          existing.itemTotal = existing.price * existing.quantity;
+          continue;
+        }
 
         const genuinePrice = variant ? Number(variant.sellingPrice) : 0;
         const genuineMrp = variant ? Number(variant.mrp) : genuinePrice;
@@ -427,7 +435,7 @@ export class CheckoutService {
           cItem.image ||
           "/images/placeholder.jpg";
 
-        const availableStock = variant?.stockQuantity ?? 25;
+        const availableStock = variant.stockQuantity ?? 0;
 
         verifiedItems.push({
           id: `item_${prod.id}_${variant?.id || "def"}`,
@@ -469,7 +477,7 @@ export class CheckoutService {
           return cart.items;
         }
       } catch (err) {
-        logger.warn("Could not retrieve cart from cartRepository, falling back to items", { err });
+        throw err;
       }
     }
 

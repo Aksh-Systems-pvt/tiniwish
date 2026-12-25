@@ -6,11 +6,11 @@ import { POST as applyCoupon, DELETE as removeCoupon } from "@/app/api/v1/cart/c
 import { POST as mergeCart } from "@/app/api/v1/cart/merge/route";
 
 describe("Shopping Cart API v1 Integration Tests", () => {
-  const sessionToken = "api_test_session_token_123";
+  const sessionToken = "guest_" + "a".repeat(64);
 
   it("GET /api/v1/cart retrieves cart and establishes session", async () => {
     const request = new Request("http://localhost/api/v1/cart", {
-      headers: { "x-cart-session": sessionToken },
+      headers: { "cookie": `tiniwish_cart_session=${sessionToken}` },
     });
     const response = await getCart(request);
 
@@ -27,7 +27,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-cart-session": sessionToken,
+        "cookie": `tiniwish_cart_session=${sessionToken}`,
       },
       body: JSON.stringify({
         variantId: "var_noor_gold_emerald",
@@ -48,7 +48,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-cart-session": sessionToken,
+        "cookie": `tiniwish_cart_session=${sessionToken}`,
       },
       body: JSON.stringify({
         variantId: "var_noor_gold_emerald",
@@ -65,7 +65,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
   it("PATCH /api/v1/cart/items/[id] updates item quantity", async () => {
     // 1. Get current item ID
     const getReq = new Request("http://localhost/api/v1/cart", {
-      headers: { "x-cart-session": sessionToken },
+      headers: { "cookie": `tiniwish_cart_session=${sessionToken}` },
     });
     const getRes = await getCart(getReq);
     const getJson = await getRes.json();
@@ -76,7 +76,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        "x-cart-session": sessionToken,
+        "cookie": `tiniwish_cart_session=${sessionToken}`,
       },
       body: JSON.stringify({ quantity: 3 }),
     });
@@ -94,7 +94,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-cart-session": sessionToken,
+        "cookie": `tiniwish_cart_session=${sessionToken}`,
       },
       body: JSON.stringify({ code: "TINIWISH10" }),
     });
@@ -110,7 +110,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
   it("DELETE /api/v1/cart/coupon removes the coupon", async () => {
     const request = new Request("http://localhost/api/v1/cart/coupon", {
       method: "DELETE",
-      headers: { "x-cart-session": sessionToken },
+      headers: { "cookie": `tiniwish_cart_session=${sessionToken}` },
     });
     const response = await removeCoupon(request);
 
@@ -122,7 +122,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
 
   it("DELETE /api/v1/cart/items/[id] removes a single item from the cart", async () => {
     const getReq = new Request("http://localhost/api/v1/cart", {
-      headers: { "x-cart-session": sessionToken },
+      headers: { "cookie": `tiniwish_cart_session=${sessionToken}` },
     });
     const getRes = await getCart(getReq);
     const getJson = await getRes.json();
@@ -130,7 +130,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
 
     const delReq = new Request(`http://localhost/api/v1/cart/items/${itemId}`, {
       method: "DELETE",
-      headers: { "x-cart-session": sessionToken },
+      headers: { "cookie": `tiniwish_cart_session=${sessionToken}` },
     });
     const delRes = await removeItem(delReq, {
       params: Promise.resolve({ id: itemId }),
@@ -142,14 +142,14 @@ describe("Shopping Cart API v1 Integration Tests", () => {
   });
 
   it("POST /api/v1/cart/merge merges guest cart after authenticated login", async () => {
-    const guestMergeToken = `guest_token_merge_${Date.now()}`;
+    const guestMergeToken = "guest_" + "b".repeat(64);
 
     // Add item to guest session
     const addGuestReq = new Request("http://localhost/api/v1/cart/items", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-cart-session": guestMergeToken,
+        "cookie": `tiniwish_cart_session=${guestMergeToken}`,
       },
       body: JSON.stringify({
         variantId: "var_noor_gold_emerald",
@@ -163,6 +163,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "cookie": `tiniwish_cart_session=${guestMergeToken}`,
         "x-mock-user-id": "usr_auth_merge_test",
         "x-mock-user-email": "customer@tiniwish.com",
         "x-mock-user-role": "CUSTOMER",
@@ -180,7 +181,7 @@ describe("Shopping Cart API v1 Integration Tests", () => {
   it("DELETE /api/v1/cart empties the entire cart", async () => {
     const request = new Request("http://localhost/api/v1/cart", {
       method: "DELETE",
-      headers: { "x-cart-session": sessionToken },
+      headers: { "cookie": `tiniwish_cart_session=${sessionToken}` },
     });
     const response = await clearCart(request);
 

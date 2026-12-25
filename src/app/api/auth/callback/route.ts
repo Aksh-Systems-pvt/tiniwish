@@ -26,7 +26,8 @@ export async function GET(request: Request) {
 
       return NextResponse.redirect(`${origin}${next}`);
     } catch (err) {
-      logger.error("Exception during auth callback handling", err);
+      try { await (await createServerSupabaseClient()).auth.signOut(); } catch { /* fail closed */ }
+      logger.error("Exception during auth callback handling");
       return NextResponse.redirect(`${origin}/login?error=auth_callback_failed`);
     }
   }
