@@ -14,13 +14,11 @@ export interface AuthUser {
 
 /**
  * Extracts and verifies the current session user from request headers or auth cookie.
- * Supports development mock headers for automated test suites.
+ * Supports mock headers only in the isolated automated test environment.
  */
 export async function getAuthUser(request?: Request): Promise<AuthUser | null> {
-  const isDevOrTest = process.env.NODE_ENV !== "production";
-
-  // Development & Test harness mock injection
-  if (request && isDevOrTest) {
+  // Test harness mock injection must never run in development previews or production.
+  if (request && process.env.NODE_ENV === "test") {
     const mockRole = request.headers.get("x-mock-user-role") as Role | null;
     const mockId = request.headers.get("x-mock-user-id");
     const mockEmail = request.headers.get("x-mock-user-email");

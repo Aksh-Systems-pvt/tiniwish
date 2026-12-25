@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST as calculateFinancials } from "@/app/api/v1/checkout/calculate/route";
 import { POST as placeOrder } from "@/app/api/v1/checkout/orders/route";
@@ -11,7 +11,20 @@ import { orderRepository } from "@/repositories/order.repository";
 describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
   beforeEach(() => {
     orderRepository.clearInMemory();
+    // Never transmit fixture customer data or merchant credentials to a PSP.
+    // The transport is fully replaced, including unexpected outbound requests.
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      Response.json({
+        success: true,
+        data: {
+          merchantTransactionId: "sandbox_fixture",
+          instrumentResponse: { redirectInfo: { url: "https://payment.example.invalid" } },
+        },
+      })
+    ));
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   const validAddress = {
     fullName: "Sunita Kapoor",
@@ -98,7 +111,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
 
     const req1 = new NextRequest("http://localhost/api/v1/checkout/orders", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-mock-user-id": "replay_owner", "x-mock-user-email": "sunita@example.com", "x-mock-user-role": "CUSTOMER" },
       body: JSON.stringify(payload),
     });
 
@@ -107,7 +120,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
 
     const req2 = new NextRequest("http://localhost/api/v1/checkout/orders", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-mock-user-id": "replay_owner", "x-mock-user-email": "sunita@example.com", "x-mock-user-role": "CUSTOMER" },
       body: JSON.stringify(payload),
     });
 
@@ -139,7 +152,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
           ...validAddress,
           saveToProfile: true,
         },
-        paymentMethod: "RAZORPAY",
+        paymentMethod: "COD",
         items: sampleItems,
       }),
     });
@@ -149,15 +162,19 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
 
     const json = await response.json();
     expect(json.data.userId).toBe("user_auth_123");
-    expect(json.data.status).toBe("PENDING_PAYMENT");
-    expect(json.data.razorpayOrderId).toBeDefined();
+    expect(json.data.status).toBe("PROCESSING");
   });
 
-  it("GET /api/v1/checkout/orders/[id] and verify-payment confirms purchase", async () => {
-    // 1. Place Razorpay order
+  it("GET /api/v1/checkout/orders/[id] protects ownership and rejects simulated payment", async () => {
+    // 1. Place an authenticated COD order
+    const ownerHeaders = {
+      "x-mock-user-id": "checkout_owner",
+      "x-mock-user-email": "sunita@example.com",
+      "x-mock-user-role": "CUSTOMER",
+    };
     const placeReq = new NextRequest("http://localhost/api/v1/checkout/orders", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...ownerHeaders },
       body: JSON.stringify({
         idempotencyKey: "verify_pay_order_key_003",
         customer: {
@@ -166,7 +183,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
           phone: "9876543210",
         },
         shippingAddress: validAddress,
-        paymentMethod: "RAZORPAY",
+        paymentMethod: "COD",
         items: sampleItems,
       }),
     });
@@ -175,7 +192,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
     const orderData = (await placeRes.json()).data;
 
     // 2. Fetch order by orderNumber
-    const getReq = new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`);
+    const getReq = new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`, { headers: ownerHeaders });
     const getRes = await getOrder(getReq, {
       params: Promise.resolve({ id: orderData.orderNumber }),
     });
@@ -183,6 +200,21 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
     expect(getRes.status).toBe(200);
     const getJson = await getRes.json();
     expect(getJson.data.id).toBe(orderData.id);
+    expect(getJson.data.idempotencyKey).toBeUndefined();
+    expect(getRes.headers.get("cache-control")).toBe("private, no-store");
+
+    const anonymous = await getOrder(
+      new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`),
+      { params: Promise.resolve({ id: orderData.orderNumber }) }
+    );
+    expect(anonymous.status).toBe(401);
+    const other = await getOrder(
+      new NextRequest(`http://localhost/api/v1/checkout/orders/${orderData.orderNumber}`, {
+        headers: { ...ownerHeaders, "x-mock-user-id": "different_customer" },
+      }),
+      { params: Promise.resolve({ id: orderData.orderNumber }) }
+    );
+    expect(other.status).toBe(404);
 
     // 3. Verify payment
     const verifyReq = new NextRequest(
@@ -202,13 +234,10 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
       params: Promise.resolve({ id: orderData.id }),
     });
 
-    expect(verifyRes.status).toBe(200);
-    const verifyJson = await verifyRes.json();
-    expect(verifyJson.data.status).toBe("PROCESSING");
-    expect(verifyJson.data.paymentStatus).toBe("CAPTURED");
+    expect(verifyRes.status).toBe(400);
   });
 
-  it("POST /api/v1/checkout/orders creates UPI order with dynamic QR and verifies payment", async () => {
+  it("POST /api/v1/checkout/orders creates UPI order with hosted payment; rejects anonymous verification", async () => {
     const upiReq = new NextRequest("http://localhost/api/v1/checkout/orders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -231,8 +260,8 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
     expect(upiJson.success).toBe(true);
     expect(upiJson.data.paymentMethod).toBe("UPI");
     expect(upiJson.data.status).toBe("PENDING_PAYMENT");
-    expect(upiJson.data.upiQrDataUrl).toMatch(/^data:image\/png;base64,/);
-    expect(upiJson.data.upiUri).toContain("upi://pay?");
+    expect(upiJson.data.redirectUrl).toBe("https://payment.example.invalid");
+    expect(upiJson.data.upiQrDataUrl).toBeNull();
 
     // Verify UPI payment
     const verifyReq = new NextRequest(
@@ -251,10 +280,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
       params: Promise.resolve({ id: upiJson.data.id }),
     });
 
-    expect(verifyRes.status).toBe(200);
-    const verifyJson = await verifyRes.json();
-    expect(verifyJson.data.status).toBe("PROCESSING");
-    expect(verifyJson.data.paymentStatus).toBe("CAPTURED");
+    expect(verifyRes.status).toBe(401);
   });
 
   it("POST /api/v1/checkout/webhook/akshpay handles incoming webhook idempotently", async () => {
@@ -329,6 +355,7 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
       body: JSON.stringify({ response: base64Data }),
     });
 
+    vi.mocked(fetch).mockImplementation(async () => Response.json(rawData));
     const webhookRes = await handleAkshPayWebhook(webhookReq);
     expect(webhookRes.status).toBe(200);
     const webhookJson = await webhookRes.json();

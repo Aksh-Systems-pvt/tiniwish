@@ -105,7 +105,7 @@ describe("CheckoutService Unit Tests", () => {
     expect(order.shippingAddressSnapshot.pincode).toBe("110001");
   });
 
-  it("creates a Razorpay order with PENDING_PAYMENT status and generates razorpayOrderId", async () => {
+  it("rejects simulated Razorpay order creation", async () => {
     const orderReq: CreateOrderRequestDTO = {
       idempotencyKey: "test_idemp_key_rzp_002",
       customer: {
@@ -118,12 +118,7 @@ describe("CheckoutService Unit Tests", () => {
       items: sampleItems,
     };
 
-    const order = await checkoutService.createOrder(orderReq);
-
-    expect(order.status).toBe("PENDING_PAYMENT");
-    expect(order.paymentMethod).toBe("RAZORPAY");
-    expect(order.razorpayOrderId).toBeDefined();
-    expect(order.razorpayKeyId).toBeDefined();
+    await expect(checkoutService.createOrder(orderReq)).rejects.toBeInstanceOf(BadRequestError);
   });
 
   it("Idempotency: repeated order creation with identical idempotencyKey returns existing order without duplicates", async () => {
@@ -139,8 +134,10 @@ describe("CheckoutService Unit Tests", () => {
       items: sampleItems,
     };
 
-    const firstOrder = await checkoutService.createOrder(orderReq);
-    const secondOrder = await checkoutService.createOrder(orderReq);
+    const owner = { id: "replay_owner", email: "pooja@example.com", role: "CUSTOMER" as const };
+    const firstOrder = await checkoutService.createOrder(orderReq, owner);
+    const secondOrder = await checkoutService.createOrder(orderReq, owner);
+    await expect(checkoutService.createOrder(orderReq, { ...owner, id: "other" })).rejects.toThrow("ownership mismatch");
 
     // Must be the identical order record
     expect(secondOrder.id).toBe(firstOrder.id);
@@ -148,29 +145,8 @@ describe("CheckoutService Unit Tests", () => {
     expect(secondOrder.createdAt).toBe(firstOrder.createdAt);
   });
 
-  it("verifies payment signature and updates order status to PROCESSING", async () => {
-    const orderReq: CreateOrderRequestDTO = {
-      idempotencyKey: "test_idemp_key_rzp_003",
-      customer: {
-        name: "Pooja Malhotra",
-        email: "pooja@example.com",
-        phone: "9812345678",
-      },
-      shippingAddress: validAddress,
-      paymentMethod: "RAZORPAY",
-      items: sampleItems,
-    };
-
-    const order = await checkoutService.createOrder(orderReq);
-
-    const verifiedOrder = await checkoutService.verifyPayment(order.id, {
-      razorpayPaymentId: "pay_test_payment_123",
-      razorpayOrderId: order.razorpayOrderId || "order_rzp_test",
-      razorpaySignature: "mock_signature_valid",
-    });
-
-    expect(verifiedOrder.status).toBe("PROCESSING");
-    expect(verifiedOrder.paymentStatus).toBe("CAPTURED");
+  it("rejects simulated payment verification", async () => {
+    await expect(checkoutService.verifyPayment("fake", {})).rejects.toBeInstanceOf(BadRequestError);
   });
 
   it("retrieves an existing order by ID or orderNumber", async () => {
@@ -186,12 +162,16 @@ describe("CheckoutService Unit Tests", () => {
       items: sampleItems,
     };
 
-    const created = await checkoutService.createOrder(orderReq);
+    const owner = { id: "owner_lookup", email: "pooja@example.com", role: "CUSTOMER" as const };
+    const created = await checkoutService.createOrder(orderReq, owner);
 
-    const foundById = await checkoutService.getOrder(created.id);
+    await expect(checkoutService.getOrder(created.id)).rejects.toMatchObject({ statusCode: 401 });
+    await expect(checkoutService.getOrder(created.id, { ...owner, id: "other" })).rejects.toMatchObject({ statusCode: 404 });
+    const foundById = await checkoutService.getOrder(created.id, owner);
     expect(foundById.orderNumber).toBe(created.orderNumber);
 
-    const foundByNumber = await checkoutService.getOrder(created.orderNumber);
+    expect(foundById.idempotencyKey).toBeUndefined();
+    const foundByNumber = await checkoutService.getOrder(created.orderNumber, owner);
     expect(foundByNumber.id).toBe(created.id);
   });
 });

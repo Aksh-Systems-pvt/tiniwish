@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   paymentProviderRegistry,
   paymentService,
@@ -14,7 +14,12 @@ import { OrderDTO } from "@/types/checkout";
 describe("Payment Architecture & Provider Independence", () => {
   beforeEach(() => {
     orderRepository.clearInMemory();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true,
+      data: { instrumentResponse: { redirectInfo: { url: "https://payment.example.invalid" } } }
+    })));
   });
+
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   describe("Payment Provider Registry & Unsupported Methods", () => {
     it("resolves AkshPay PhonePe adapter for UPI payment method", () => {
@@ -31,11 +36,9 @@ describe("Payment Architecture & Provider Independence", () => {
       expect(provider.supportedMethods).toContain("COD");
     });
 
-    it("resolves Razorpay adapter for RAZORPAY payment method", () => {
-      const provider = paymentProviderRegistry.getProviderForMethod("RAZORPAY");
-      expect(provider).toBeInstanceOf(RazorpayAdapter);
-      expect(provider.name).toBe("RAZORPAY");
-      expect(provider.supportedMethods).toContain("RAZORPAY");
+    it("disables the unimplemented Razorpay adapter", () => {
+      expect(() => paymentProviderRegistry.getProviderForMethod("RAZORPAY")).toThrow(BadRequestError);
+      expect(new RazorpayAdapter().isEnabled).toBe(false);
     });
 
     it("keeps unsupported payment methods disabled", () => {
@@ -65,7 +68,7 @@ describe("Payment Architecture & Provider Independence", () => {
       },
     });
 
-    it("creates UPI payment and generates NPCI QR and intent links", async () => {
+    it("creates hosted UPI payment without unverified QR fallback", async () => {
       const result = await akshpay.createPayment({
         orderId: "ord_101",
         orderNumber: "TW-2026-1001",
@@ -86,12 +89,9 @@ describe("Payment Architecture & Provider Independence", () => {
       expect(result.providerReferenceId).toBe("TW-2026-1001");
       expect(result.amountInPaise).toBe(149900);
       expect(result.status).toBe("INITIATED");
-      expect(result.upiUri).toContain("upi://pay?");
-      expect(result.upiUri).toContain("am=1499.00");
-      expect(result.qrDataUrl).toMatch(/^data:image\/png;base64,/);
-      expect(result.intentLinks).toBeDefined();
-      expect(result.intentLinks?.phonepe).toContain("phonepe://");
-      expect(result.intentLinks?.gpay).toContain("tez://upi");
+      expect(result.redirectUrl).toBe("https://payment.example.invalid");
+      expect(result.upiUri).toBeUndefined();
+      expect(result.qrDataUrl).toBeUndefined();
     });
 
     it("verifies incoming PhonePe webhook notifications with valid checksum", async () => {
@@ -261,6 +261,17 @@ describe("Payment Architecture & Provider Independence", () => {
     });
 
     it("confirms payment and prevents duplicate order confirmation", async () => {
+      vi.mocked(fetch).mockResolvedValue(Response.json({ success: true, code: "PAYMENT_SUCCESS",
+        data: { merchantId: "MERCHANTUAT", merchantTransactionId: testOrder.orderNumber,
+          transactionId: "TXN_CONFIRM_12345", amount: 149900 }
+      }));
+      // Response bodies can only be consumed once.
+      vi.mocked(fetch).mockImplementation(async () => Response.json({ success: true, code: "PAYMENT_SUCCESS",
+        data: { merchantId: "MERCHANTUAT", merchantTransactionId: testOrder.orderNumber,
+          transactionId: "TXN_CONFIRM_12345", amount: 149900 }
+      }));
+      await expect(paymentService.confirmPayment(testOrder.id, "invented")).rejects.toBeInstanceOf(BadRequestError);
+      expect((await orderRepository.findById(testOrder.id))?.status).toBe("PENDING_PAYMENT");
       const confirmedOrder1 = await paymentService.confirmPayment(
         testOrder.id,
         "TXN_CONFIRM_12345",
@@ -279,6 +290,18 @@ describe("Payment Architecture & Provider Independence", () => {
 
       expect(confirmedOrder2.status).toBe("PROCESSING");
       expect(confirmedOrder2.id).toBe(confirmedOrder1.id);
+    });
+
+    it.each([
+      { amount: 1 }, { merchantId: "other" }, { merchantTransactionId: "different-order" },
+      { transactionId: undefined }
+    ])("rejects mismatched status evidence %j", async (override) => {
+      vi.mocked(fetch).mockImplementation(async () => Response.json({ success: true, code: "PAYMENT_SUCCESS",
+        data: { merchantId: "MERCHANTUAT", merchantTransactionId: testOrder.orderNumber,
+          transactionId: "TXN_NEGATIVE", amount: 149900, ...override }
+      }));
+      await expect(paymentService.confirmPayment(testOrder.id)).rejects.toBeInstanceOf(BadRequestError);
+      expect((await orderRepository.findById(testOrder.id))?.status).toBe("PENDING_PAYMENT");
     });
 
     it("processes webhooks idempotently and sanitizes sensitive secrets", async () => {
@@ -303,6 +326,7 @@ describe("Payment Architecture & Provider Independence", () => {
       const hash = crypto.createHash("sha256").update(base64Data + saltKey).digest("hex");
       const signature = `${hash}###${saltIndex}`;
 
+      vi.mocked(fetch).mockImplementation(async () => Response.json(rawPayloadData));
       // First webhook call processes successfully
       const webhookRes1 = await paymentService.processWebhook("AKSHPAY_PHONEPE", {
         payload: {

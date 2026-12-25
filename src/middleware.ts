@@ -1,3 +1,4 @@
+import { safeRedirectPath } from "@/lib/safe-redirect";
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
@@ -72,7 +73,7 @@ export async function middleware(request: NextRequest) {
         return NextResponse.redirect(new URL("/admin", request.url));
       }
       const redirectTo = request.nextUrl.searchParams.get("redirectTo");
-      return NextResponse.redirect(new URL(redirectTo || "/account", request.url));
+      return NextResponse.redirect(new URL(safeRedirectPath(redirectTo), request.url));
     }
   }
 

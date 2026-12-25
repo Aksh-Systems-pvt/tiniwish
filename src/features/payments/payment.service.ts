@@ -18,6 +18,7 @@ import { orderRepository } from "@/repositories/order.repository";
 import { rupeesToPaise } from "akshpay";
 import { BadRequestError, NotFoundError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
+import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { OrderDTO } from "@/types/checkout";
 
 export interface InitiatePaymentParams {
@@ -68,9 +69,10 @@ export interface StoredWebhookEvent {
   updatedAt: Date;
 }
 
-// In-memory fallback stores for deterministic test execution and offline environments
+// Test-only memory stores. Deployed environments require durable persistence.
 const inMemoryPayments = new Map<string, StoredPaymentRecord>();
 const inMemoryWebhooks = new Map<string, StoredWebhookEvent>();
+const testCapturedTransactions = new Map<string, string>();
 
 export class PaymentService {
   /**
@@ -78,6 +80,7 @@ export class PaymentService {
    * Guarantees idempotency to prevent duplicate payment attempts.
    */
   async initiatePayment(params: InitiatePaymentParams): Promise<PaymentCreationResult> {
+    assertCommerceTestOnly();
     const { orderId, paymentMethod, idempotencyKey, returnUrl, callbackUrl, upiOptions } = params;
 
     // 1. Fetch order
@@ -86,13 +89,14 @@ export class PaymentService {
       throw new NotFoundError(`Order with ID '${orderId}' not found`);
     }
 
-    if (order.status === "PAID" || order.status === "PROCESSING") {
+    if (order.status !== "PENDING_PAYMENT" || order.paymentMethod !== paymentMethod) {
       throw new BadRequestError(`Order '${order.orderNumber}' has already been paid`);
     }
 
     // 2. Prevent duplicate payment records via idempotency check
     const existingPayment = await this.findPaymentByIdempotencyKey(idempotencyKey);
     if (existingPayment) {
+      if (existingPayment.orderId !== order.id || existingPayment.method !== paymentMethod || existingPayment.amountInPaise !== rupeesToPaise(order.totalAmount) || existingPayment.currency !== "INR") throw new BadRequestError("Payment idempotency mismatch");
       logger.info(`Idempotent payment replay detected for key: ${idempotencyKey}`);
       return {
         success: true,
@@ -128,6 +132,10 @@ export class PaymentService {
       upiOptions,
     });
 
+    if (!creationResult.success || creationResult.provider !== provider.name || creationResult.amountInPaise !== amountInPaise || creationResult.currency !== "INR") {
+      throw new BadRequestError("Provider payment creation failed");
+    }
+
     // 5. Persist payment record using database transaction
     await this.persistPaymentRecord({
       orderId: order.id,
@@ -154,43 +162,33 @@ export class PaymentService {
     providerTransactionId?: string,
     providerName?: PaymentProviderName
   ): Promise<OrderDTO> {
+    assertCommerceTestOnly();
     const order = await orderRepository.findById(orderId);
     if (!order) {
       throw new NotFoundError(`Order with ID '${orderId}' not found`);
     }
 
-    // Check if order is already confirmed (idempotent protection)
-    if (order.status === "PROCESSING" || order.status === "PAID") {
-      logger.info(`Order ${order.orderNumber} is already confirmed. Skipping duplicate confirmation.`);
-      return order;
+    if (order.paymentMethod !== "UPI" || !["PENDING_PAYMENT", "PROCESSING", "PAID"].includes(order.status)) {
+      throw new BadRequestError("Order cannot be confirmed by UPI");
     }
 
-    const provider = providerName
-      ? paymentProviderRegistry.getProvider(providerName)
-      : paymentProviderRegistry.getProviderForMethod(order.paymentMethod);
-
-    // If transaction ID was not supplied, poll provider status
-    let verifiedTransactionId = providerTransactionId;
-    if (!verifiedTransactionId) {
-      const statusRes = await provider.checkStatus({
-        orderId: order.id,
-        providerReferenceId: order.orderNumber,
-      });
-
-      if (statusRes.status !== "CAPTURED") {
-        throw new BadRequestError(`Payment verification failed. Current status: ${statusRes.status}`);
-      }
-      verifiedTransactionId = statusRes.providerTransactionId || `tx_${Date.now()}`;
+    const provider = paymentProviderRegistry.getProviderForMethod(order.paymentMethod);
+    if (providerName && providerName !== provider.name) throw new BadRequestError("Payment provider mismatch");
+    const expectedAmount = rupeesToPaise(order.totalAmount);
+    if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) throw new BadRequestError("Invalid order amount");
+    // A client-supplied transaction identifier is only a hint, never proof.
+    const proof = await provider.checkStatus({
+      orderId: order.id,
+      providerReferenceId: order.orderNumber,
+      expectedAmountInPaise: expectedAmount,
+    });
+    if (proof.status !== "CAPTURED" || proof.currency !== "INR" ||
+        proof.amountInPaise !== expectedAmount || proof.providerReferenceId !== order.orderNumber ||
+        !proof.providerTransactionId || (providerTransactionId && providerTransactionId !== proof.providerTransactionId)) {
+      throw new BadRequestError("Payment could not be verified against this order");
     }
 
-    // Update payment and order in database transaction
-    const updatedOrder = await this.recordPaymentSuccessInTransaction(
-      order.id,
-      verifiedTransactionId,
-      provider.name
-    );
-
-    return updatedOrder;
+    return this.recordPaymentSuccessInTransaction(order, proof.providerTransactionId, provider.name);
   }
 
   /**
@@ -200,21 +198,12 @@ export class PaymentService {
     providerName: PaymentProviderName,
     input: VerifyWebhookInput
   ): Promise<WebhookVerificationResult> {
+    assertCommerceTestOnly();
     const provider = paymentProviderRegistry.getProvider(providerName);
 
     // 1. Verify webhook cryptographically using the provider adapter
     const verification = await provider.verifyWebhook(input);
     if (!verification.isValid) {
-      // Record failed webhook attempt for security auditing
-      await this.persistWebhookEvent({
-        provider: provider.name,
-        eventId: verification.eventId,
-        eventType: verification.eventType,
-        status: "FAILED",
-        errorMessage: verification.safeError || "Cryptographic signature mismatch",
-        payload: this.sanitizeGatewayResponse(input.payload as Record<string, unknown>),
-      });
-
       throw new BadRequestError(verification.safeError || "Invalid webhook signature");
     }
 
@@ -231,34 +220,22 @@ export class PaymentService {
       eventId: verification.eventId,
       eventType: verification.eventType,
       status: "PROCESSING",
-      payload: this.sanitizeGatewayResponse(verification.rawResponse || (input.payload as Record<string, unknown>)),
+      payload: { orderId: verification.orderId, status: verification.status, amountInPaise: verification.amountInPaise },
     });
 
     // 4. Update order & payment inside transaction
     try {
-      if (verification.orderId) {
-        // Find order by public order number or ID
-        const order =
-          (await orderRepository.findByOrderNumber(verification.orderId)) ||
-          (await orderRepository.findById(verification.orderId));
-
-        if (order) {
-          if (verification.status === "CAPTURED") {
-            await this.confirmPayment(
-              order.id,
-              verification.providerTransactionId,
-              provider.name
-            );
-          } else if (verification.status === "FAILED") {
-            await this.recordPaymentFailureInTransaction(
-              order.id,
-              verification.safeError || "Payment failed at PSP",
-              provider.name
-            );
-          }
-        }
+      if (!verification.orderId || !verification.providerTransactionId) throw new BadRequestError("Missing payment event identifiers");
+      const order = await orderRepository.findByOrderNumber(verification.orderId);
+      if (!order || order.paymentMethod !== "UPI" ||
+          paymentProviderRegistry.getProviderForMethod(order.paymentMethod).name !== provider.name ||
+          verification.amountInPaise !== rupeesToPaise(order.totalAmount)) {
+        throw new BadRequestError("Payment event does not match an order");
       }
-
+      if (verification.status === "CAPTURED") {
+        await this.confirmPayment(order.id, verification.providerTransactionId, provider.name);
+      }
+      // Non-capture events do not change order/payment status. Reconciliation is required.
       // Mark webhook as processed
       await this.updateWebhookEventStatus(webhookEvent.id, "PROCESSED");
     } catch (err) {
@@ -340,34 +317,13 @@ export class PaymentService {
         gatewayResponse: created.gatewayResponse as Record<string, unknown> | null,
       };
     } catch (dbErr) {
-      logger.warn("Database unavailable during payment persistence; utilizing memory store", { dbErr });
-      const record: StoredPaymentRecord = {
-        id: paymentId,
-        orderId: params.orderId,
-        attemptNumber: 1,
-        amount: params.amount,
-        amountInPaise: params.amountInPaise,
-        currency: params.currency,
-        method: params.method,
-        status: params.status,
-        provider: params.provider,
-        providerReferenceId: params.providerReferenceId || null,
-        providerTransactionId: params.providerTransactionId || null,
-        idempotencyKey: params.idempotencyKey || null,
-        gatewayResponse: params.gatewayResponse || null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      inMemoryPayments.set(params.idempotencyKey || paymentId, record);
-      return record;
+      throw dbErr;
     }
   }
 
   private async findPaymentByIdempotencyKey(key: string): Promise<StoredPaymentRecord | null> {
     const mem = inMemoryPayments.get(key);
-    if (mem) return { ...mem };
-
-    if (process.env.NODE_ENV === "test") return null;
+    if (process.env.NODE_ENV === "test") return mem ? { ...mem } : null;
 
     try {
       const found = await prisma.payment.findUnique({
@@ -384,101 +340,49 @@ export class PaymentService {
         provider: (found.provider as PaymentProviderName) || "RAZORPAY",
         gatewayResponse: found.gatewayResponse as Record<string, unknown> | null,
       };
-    } catch {
-      return null;
+    } catch (err) {
+      throw err;
     }
   }
 
   private async recordPaymentSuccessInTransaction(
-    orderId: string,
+    order: OrderDTO,
     providerTransactionId: string,
     provider: PaymentProviderName
   ): Promise<OrderDTO> {
     if (process.env.NODE_ENV === "test") {
-      const updated = await orderRepository.updatePaymentSuccess(
-        orderId,
-        providerTransactionId,
-        "sig_verified"
-      );
+      const previous = testCapturedTransactions.get(providerTransactionId);
+      if (previous && previous !== order.id) throw new BadRequestError("Transaction already used");
+      if (order.paymentStatus === "CAPTURED" && previous !== order.id) throw new BadRequestError("Captured payment mismatch");
+      const updated = await orderRepository.updatePaymentSuccess(order.id, providerTransactionId, "verified");
       if (!updated) throw new Error("Failed to update order");
+      testCapturedTransactions.set(providerTransactionId, order.id);
       return updated;
     }
 
-    try {
-      await prisma.$transaction(async (tx) => {
-        // 1. Update Order status
-        await tx.order.update({
-          where: { id: orderId },
-          data: { status: "PROCESSING" },
-        });
-
-        // 2. Update Payment status
-        const latestPayment = await tx.payment.findFirst({
-          where: { orderId },
-          orderBy: { createdAt: "desc" },
-        });
-
-        if (latestPayment) {
-          await tx.payment.update({
-            where: { id: latestPayment.id },
-            data: {
-              status: "CAPTURED",
-              providerTransactionId,
-              provider,
-              verifiedAt: new Date(),
-            },
-          });
-        }
+    await prisma.$transaction(async (tx) => {
+      const payment = await tx.payment.findFirst({
+        where: { orderId: order.id, provider, providerReferenceId: order.orderNumber, method: "UPI",
+          amountInPaise: rupeesToPaise(order.totalAmount), currency: "INR" },
+        orderBy: { createdAt: "desc" },
       });
-
-      const updated = await orderRepository.findById(orderId);
-      if (!updated) throw new Error("Order not found after confirmation");
-      return updated;
-    } catch (err) {
-      logger.warn("Transaction failed, falling back to repository update", { err });
-      const updated = await orderRepository.updatePaymentSuccess(
-        orderId,
-        providerTransactionId,
-        "sig_verified"
-      );
-      if (!updated) throw new Error("Failed to update order status");
-      return updated;
-    }
-  }
-
-  private async recordPaymentFailureInTransaction(
-    orderId: string,
-    errorMessage: string,
-    provider: PaymentProviderName
-  ): Promise<void> {
-    if (process.env.NODE_ENV === "test") return;
-
-    try {
-      await prisma.$transaction(async (tx) => {
-        await tx.order.update({
-          where: { id: orderId },
-          data: { status: "PAYMENT_FAILED" },
-        });
-
-        const latestPayment = await tx.payment.findFirst({
-          where: { orderId },
-          orderBy: { createdAt: "desc" },
-        });
-
-        if (latestPayment) {
-          await tx.payment.update({
-            where: { id: latestPayment.id },
-            data: {
-              status: "FAILED",
-              errorDescription: errorMessage,
-              provider,
-            },
-          });
-        }
+      if (!payment) throw new BadRequestError("No matching persisted payment attempt");
+      if (payment.status === "CAPTURED" && payment.providerTransactionId === providerTransactionId &&
+          (order.status === "PROCESSING" || order.status === "PAID")) return;
+      const claimed = await tx.order.updateMany({
+        where: { id: order.id, status: "PENDING_PAYMENT", paymentMethod: "UPI" },
+        data: { status: "PROCESSING" },
       });
-    } catch (err) {
-      logger.warn("Could not record payment failure in database", { err });
-    }
+      if (claimed.count !== 1) throw new BadRequestError("Order is not awaiting payment");
+      const captured = await tx.payment.updateMany({
+        where: { id: payment.id, status: { in: ["PENDING", "INITIATED", "AUTHORIZED"] } },
+        data: { status: "CAPTURED", providerTransactionId, verifiedAt: new Date() },
+      });
+      if (captured.count !== 1) throw new BadRequestError("Payment attempt is no longer pending");
+    });
+    const updated = await orderRepository.findById(order.id);
+    if (!updated) throw new Error("Order not found after confirmation");
+    return updated;
   }
 
   private async persistWebhookEvent(params: {
@@ -498,9 +402,10 @@ export class PaymentService {
       updatedAt: new Date(),
     };
 
-    inMemoryWebhooks.set(`${params.provider}:${params.eventId}`, record);
-
-    if (process.env.NODE_ENV === "test") return record;
+    if (process.env.NODE_ENV === "test") {
+      inMemoryWebhooks.set(`${params.provider}:${params.eventId}`, record);
+      return record;
+    }
 
     try {
       const created = await prisma.webhookEvent.create({
@@ -522,30 +427,28 @@ export class PaymentService {
         status: created.status as StoredWebhookEvent["status"],
         payload: created.payload as Record<string, unknown> | null,
       };
-    } catch {
-      return record;
+    } catch (err) {
+      throw err;
     }
   }
 
   private async findWebhookEvent(provider: string, eventId: string): Promise<StoredWebhookEvent | null> {
     const mem = inMemoryWebhooks.get(`${provider}:${eventId}`);
-    if (mem) return { ...mem };
-
-    if (process.env.NODE_ENV === "test") return null;
+    if (process.env.NODE_ENV === "test") return mem ? { ...mem } : null;
 
     try {
       const found = await prisma.webhookEvent.findUnique({
         where: { eventId },
       });
-      if (!found) return null;
+      if (!found || found.provider !== provider) return null;
 
       return {
         ...found,
         status: found.status as StoredWebhookEvent["status"],
         payload: found.payload as Record<string, unknown> | null,
       };
-    } catch {
-      return null;
+    } catch (err) {
+      throw err;
     }
   }
 
@@ -573,8 +476,8 @@ export class PaymentService {
           processedAt: status === "PROCESSED" ? new Date() : undefined,
         },
       });
-    } catch {
-      // Ignored
+    } catch (err) {
+      throw err;
     }
   }
 
