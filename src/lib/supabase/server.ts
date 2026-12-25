@@ -1,7 +1,9 @@
+import { assertStagingConfig } from "@/lib/staging-config";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
 export async function createServerSupabaseClient() {
+  assertStagingConfig();
   const cookieStore = await cookies();
 
   return createServerClient(

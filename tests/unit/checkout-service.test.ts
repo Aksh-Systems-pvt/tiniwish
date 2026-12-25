@@ -137,7 +137,7 @@ describe("CheckoutService Unit Tests", () => {
     const owner = { id: "replay_owner", email: "pooja@example.com", role: "CUSTOMER" as const };
     const firstOrder = await checkoutService.createOrder(orderReq, owner);
     const secondOrder = await checkoutService.createOrder(orderReq, owner);
-    await expect(checkoutService.createOrder(orderReq, { ...owner, id: "other" })).rejects.toThrow("ownership mismatch");
+    await expect(checkoutService.createOrder(orderReq, { ...owner, id: "other" })).rejects.toThrow("Order idempotency mismatch");
 
     // Must be the identical order record
     expect(secondOrder.id).toBe(firstOrder.id);

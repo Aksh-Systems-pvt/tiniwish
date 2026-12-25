@@ -173,51 +173,16 @@ export class CheckoutService {
     const codFee = 0;
     const totalAmount = Math.round((calculation.grandTotal + giftFee + codFee) * 100) / 100;
 
-    // 5. If user is authenticated and saveToProfile is requested, persist address
-    if (authUser && shippingAddress.saveToProfile) {
-      await addressRepository.createAddress(authUser.id, shippingAddress).catch((err) => {
-        logger.warn("Could not save address to user profile", { err });
-      });
-    }
-
     // 6. Generate public order number: e.g. TW-2026-849201
     const orderNumber = `TW-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
-    // 7. Prepare payment details based on method
-    let razorpayOrderId: string | null = null;
-    let upiQrDataUrl: string | null = null;
-    let upiUri: string | null = null;
-    let intentLinks: OrderDTO["intentLinks"] = null;
-    let redirectUrl: string | null = null;
-
+    // Reject unsupported methods before any order is persisted.
     if (paymentMethod === "RAZORPAY") {
       throw new BadRequestError("Razorpay is disabled until its provider integration is verified");
-    } else if (paymentMethod === "UPI") {
-      try {
-        const upiProvider = paymentProviderRegistry.getProviderForMethod("UPI");
-        const upiRes = await upiProvider.createPayment({
-          orderId: "pending",
-          orderNumber,
-          amountInRupees: totalAmount,
-          amountInPaise: rupeesToPaise(totalAmount),
-          currency: "INR",
-          customer: {
-            name: customer.name,
-            email: customer.email,
-            phone: customer.phone,
-          },
-          idempotencyKey,
-          upiOptions: { generateQR: true },
-        });
-
-        redirectUrl = upiRes.redirectUrl || null;
-        upiQrDataUrl = upiRes.qrDataUrl || null;
-        upiUri = upiRes.upiUri || null;
-        intentLinks = upiRes.intentLinks || null;
-      } catch (upiErr) {
-        throw upiErr;
-      }
     }
+    // Resolve provider availability without creating a remote payment yet.
+    const upiProvider = paymentMethod === "UPI"
+      ? paymentProviderRegistry.getProviderForMethod("UPI") : null;
 
     // Only an authenticated identity establishes order ownership.
     const resolvedUserId = authUser?.id || null;
@@ -241,7 +206,7 @@ export class CheckoutService {
       giftFee,
       totalAmount,
       paymentMethod,
-      paymentStatus: paymentMethod === "COD" ? "PENDING" : "INITIATED",
+      paymentStatus: "PENDING",
       shippingAddress,
       billingAddress,
       couponCode: appliedCoupon?.code || null,
@@ -268,25 +233,44 @@ export class CheckoutService {
           attributes: item.attributes || {},
         };
       }),
-      razorpayOrderId,
-      redirectUrl,
-      upiQrDataUrl,
-      upiUri,
-      intentLinks,
+      provider: upiProvider?.name,
+      amountInPaise: rupeesToPaise(totalAmount),
     };
 
     // 9. Execute database transaction
-    const createdOrder = await orderRepository.createOrderWithTransaction(orderParams);
+    const { newlyCreated, ...originalOrder } = await orderRepository.createOrderWithTransaction(orderParams);
+    let createdOrder: OrderDTO = originalOrder;
+
+    // Claim the durable payment row before any PSP request. An uncertain provider
+    // outcome remains INITIATED for reconciliation; never blindly create again.
+    if (upiProvider && !createdOrder.redirectUrl) {
+      const claimed = await orderRepository.claimUpiCreation(createdOrder.id, idempotencyKey);
+      if (!claimed) throw new ConflictError("Payment already initiated; reconciliation required");
+      const amountInPaise = rupeesToPaise(createdOrder.totalAmount);
+      const result = await upiProvider.createPayment({
+        orderId: createdOrder.id, orderNumber: createdOrder.orderNumber,
+        amountInRupees: createdOrder.totalAmount, amountInPaise, currency: "INR",
+        customer: { name: createdOrder.customerName, email: createdOrder.customerEmail, phone: createdOrder.customerPhone },
+        idempotencyKey,
+        upiOptions: { generateQR: true },
+      });
+      if (!result.success || result.provider !== upiProvider.name || result.providerReferenceId !== createdOrder.orderNumber ||
+          result.amountInPaise !== amountInPaise || result.currency !== "INR" || !result.redirectUrl ||
+          new URL(result.redirectUrl).protocol !== "https:") {
+        throw new ConflictError("Payment creation requires reconciliation");
+      }
+      createdOrder = await orderRepository.saveUpiCreation(createdOrder.id, idempotencyKey, result.redirectUrl);
+    }
 
     // Automatically save new delivery address to user's saved addresses if requested
-    if (resolvedUserId && shippingAddress?.saveToProfile && !shippingAddress.id) {
+    if (newlyCreated && resolvedUserId && shippingAddress?.saveToProfile && !shippingAddress.id) {
       addressRepository.createAddress(resolvedUserId, shippingAddress).catch((err) => {
         logger.warn("Could not save address to profile during checkout", { err });
       });
     }
 
     // 10. Clear caller's database cart if cartContext is available
-    if (cartContext) {
+    if (newlyCreated && cartContext) {
       try {
         const cartId = await cartRepository.getOrCreateCart({
           userId: cartContext.userId,
@@ -356,7 +340,7 @@ export class CheckoutService {
 
     // Return the same response for absent and inaccessible orders to avoid
     // disclosing whether another customer's order exists.
-    if (!order || (authUser.role !== "ADMIN" && order.userId !== authUser.id)) {
+    if (!order || (!(authUser.role === "ADMIN" && authUser.aal === "aal2") && order.userId !== authUser.id)) {
       throw new NotFoundError("Order not found");
     }
 

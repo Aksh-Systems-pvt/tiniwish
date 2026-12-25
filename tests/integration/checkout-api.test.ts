@@ -132,6 +132,28 @@ describe("Checkout API v1 Integration Tests", { timeout: 15000 }, () => {
     expect(json2.data.orderNumber).toBe(json1.data.orderNumber);
   });
 
+  it("claims an order before invoking the PSP and does not create a second payment on replay", async () => {
+    const data = { idempotencyKey: "upi_replay_owner_fixture_001", customer: { name: "Fixture", email: "fixture@example.test", phone: "9876543210" },
+      shippingAddress: validAddress, paymentMethod: "UPI", items: sampleItems };
+    const request = (body: typeof data) => new NextRequest("http://localhost/api/v1/checkout/orders", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-mock-user-id": "replay_owner",
+        "x-mock-user-email": "fixture@example.test", "x-mock-user-role": "CUSTOMER" }, body: JSON.stringify(body),
+    });
+    const claim = vi.spyOn(orderRepository, "claimUpiCreation");
+    const first = await placeOrder(request(data));
+    expect(first.status).toBe(201);
+    expect(claim).toHaveBeenCalledTimes(1);
+    const created = (await first.json()).data;
+    expect(await orderRepository.findById(created.id)).toMatchObject({ paymentStatus: "INITIATED" });
+    const replay = await placeOrder(request(data));
+    expect(replay.status).toBe(201);
+    expect((await replay.json()).data.id).toBe(created.id);
+    expect(claim).toHaveBeenCalledTimes(1);
+    const changed = await placeOrder(request({ ...data, paymentMethod: "COD" }));
+    expect(changed.status).toBe(409);
+    claim.mockRestore();
+  });
+
   it("POST /api/v1/checkout/orders supports authenticated checkout", async () => {
     const request = new NextRequest("http://localhost/api/v1/checkout/orders", {
       method: "POST",

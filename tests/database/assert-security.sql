@@ -9,14 +9,15 @@ DECLARE
     'User','Address','Category','Product','ProductImage','ProductVariant',
     'Inventory','InventoryMovement','Cart','CartItem','Wishlist','WishlistItem',
     'Order','OrderItem','Payment','WebhookEvent','Shipment','Coupon','Review',
-    'GiftMessage','ReturnRequest','Notification','Banner','AuditLog','SiteSetting','SearchLog'
+    'GiftMessage','ReturnRequest','Notification','Banner','AuditLog','SiteSetting','SearchLog','RateLimitBucket'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tables LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = format('public.%I',tbl)::regclass AND relrowsecurity) THEN
       RAISE EXCEPTION 'RLS missing on %',tbl;
     END IF;
-    FOREACH r IN ARRAY ARRAY['anon','authenticated'] LOOP
+    FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname=r) THEN CONTINUE; END IF;
       IF has_table_privilege(r, format('public.%I',tbl), 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
         OR has_any_column_privilege(r,format('public.%I',tbl),'SELECT,INSERT,UPDATE,REFERENCES') THEN
         RAISE EXCEPTION 'Browser role % has access to %',r,tbl;
@@ -38,7 +39,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM public."Payment" WHERE "amount" < 0 OR "amountInPaise" < 0) THEN
     RAISE EXCEPTION 'Existing invalid quantity or payment rows require reconciliation';
   END IF;
-  RAISE NOTICE '% tables protected from both browser roles',table_count;
+  RAISE NOTICE '% application tables protected from client roles',table_count;
 END $$;
 SET LOCAL ROLE anon;
 DO $$ BEGIN

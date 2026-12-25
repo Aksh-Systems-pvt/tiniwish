@@ -1,3 +1,4 @@
+import { ConflictError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import {
   OrderDTO,
@@ -115,6 +116,27 @@ interface PrismaOrderWithRelations {
   }>;
 }
 
+// Replay must match the persisted owner and immutable order intent.
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  if (value && typeof value === "object") return "{" + Object.entries(value)
+    .filter(([,v]) => v !== undefined).sort(([a],[b])=>a.localeCompare(b))
+    .map(([k,v])=>JSON.stringify(k)+":"+canonical(v)).join(",") + "}";
+  return JSON.stringify(value) ?? "null";
+}
+function assertReplay(existing: OrderDTO, data: CreateOrderParams): void {
+  const items = (input: Array<{variantId?: string | null; sku: string; quantity: number; sellingPrice: number}>) =>
+    input.map(i => canonical([i.variantId ?? null, i.sku, i.quantity, i.sellingPrice])).sort();
+  if (!data.userId || existing.userId !== data.userId ||
+      canonical([existing.customerName,existing.customerEmail,existing.customerPhone,existing.paymentMethod,
+        existing.totalAmount,existing.couponCode ?? null,existing.isGiftWrapped,existing.notes ?? null,
+        existing.shippingAddressSnapshot,existing.billingAddressSnapshot,items(existing.items)]) !==
+      canonical([data.customerName,data.customerEmail,data.customerPhone,data.paymentMethod,data.totalAmount,
+        data.couponCode ?? null,data.isGiftWrapped,data.notes ?? null,data.shippingAddress,data.billingAddress,items(data.items)])) {
+    throw new ConflictError("Order idempotency mismatch");
+  }
+}
+
 // In-memory store for isolated, deterministic testing
 const inMemoryOrders = new Map<string, OrderDTO>();
 
@@ -123,21 +145,21 @@ export class OrderRepository {
    * Creates an order with items and payment inside a database transaction.
    * If an order with the same idempotencyKey already exists, returns the existing order.
    */
-  async createOrderWithTransaction(data: CreateOrderParams): Promise<OrderDTO> {
+  async createOrderWithTransaction(data: CreateOrderParams): Promise<OrderDTO & { newlyCreated: boolean }> {
     // 1. Check idempotency in memory or DB
     if (process.env.NODE_ENV === "test" && data.idempotencyKey) {
       const existingInMemory = Array.from(inMemoryOrders.values()).find(
         (o) => o.idempotencyKey === data.idempotencyKey
       );
       if (existingInMemory) {
-        if (!data.userId || existingInMemory.userId !== data.userId) throw new Error("Order idempotency ownership mismatch");
+        assertReplay(existingInMemory, data);
         logger.info(`Idempotent order replay (in-memory): ${existingInMemory.orderNumber}`);
-        return { ...existingInMemory };
+        return { ...existingInMemory, newlyCreated: false };
       }
     }
 
     if (process.env.NODE_ENV === "test") {
-      return this.createOrderInMemory(data);
+      return { ...this.createOrderInMemory(data), newlyCreated: true };
     }
 
     try {
@@ -153,9 +175,9 @@ export class OrderRepository {
               },
             });
             if (existing) {
-              if (!data.userId || existing.userId !== data.userId) throw new Error("Order idempotency ownership mismatch");
+              assertReplay(this.mapPrismaOrderToDTO(existing), data);
               logger.info(`Idempotent order replay (DB): ${existing.orderNumber}`);
-              return this.mapPrismaOrderToDTO(existing);
+              return { ...this.mapPrismaOrderToDTO(existing), newlyCreated: false };
             }
           }
 
@@ -269,7 +291,7 @@ export class OrderRepository {
 
           const payment = fullOrder.payments[0];
           const result = this.mapPrismaOrderToDTO(fullOrder, payment?.razorpayOrderId || data.razorpayOrderId);
-          return result;
+          return { ...result, newlyCreated: true };
         },
         {
           maxWait: 15000,
@@ -280,6 +302,37 @@ export class OrderRepository {
       logger.error("Database transaction failed during order creation.", error);
       throw error;
     }
+  }
+
+  /** Single claimant for the already persisted UPI payment intent. */
+  async claimUpiCreation(orderId: string, key: string): Promise<boolean> {
+    if (process.env.NODE_ENV === "test") {
+      const order = inMemoryOrders.get(orderId);
+      if (!order || order.idempotencyKey !== key || order.paymentMethod !== "UPI" || order.paymentStatus !== "PENDING") return false;
+      order.paymentStatus = "INITIATED";
+      return true;
+    }
+    const updated = await prisma.payment.updateMany({
+      where: { orderId, idempotencyKey: key + "_pay", method: "UPI", status: "PENDING",
+        order: { status: "PENDING_PAYMENT" } }, data: { status: "INITIATED" },
+    });
+    return updated.count === 1;
+  }
+
+  async saveUpiCreation(orderId: string, key: string, redirectUrl: string): Promise<OrderDTO> {
+    if (process.env.NODE_ENV === "test") {
+      const order = inMemoryOrders.get(orderId);
+      if (!order || order.idempotencyKey !== key || order.paymentStatus !== "INITIATED") throw new ConflictError("Payment intent changed");
+      order.redirectUrl = redirectUrl;
+      return { ...order };
+    }
+    const saved = await prisma.payment.updateMany({
+      where: { orderId, idempotencyKey: key + "_pay", method: "UPI", status: "INITIATED" },
+      data: { gatewayResponse: { redirectUrl } },
+    });
+    const order = await this.findById(orderId);
+    if (saved.count !== 1 || !order) throw new ConflictError("Payment intent changed; reconciliation required");
+    return order;
   }
 
   /**

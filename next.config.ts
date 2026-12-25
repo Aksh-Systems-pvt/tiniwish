@@ -1,4 +1,8 @@
 import type { NextConfig } from "next";
+import { assertStagingConfig } from "./src/lib/staging-config";
+
+// Fail before any Preview deploy can use mismatched or production credentials.
+assertStagingConfig();
 
 const nextConfig: NextConfig = {
   /* config options here */
@@ -7,6 +11,10 @@ const nextConfig: NextConfig = {
     return [{
       source: "/:path*",
       headers: [
+        { key: "Content-Security-Policy", value: "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'" },
+        // Static Next.js hydration uses inline scripts. Observe a strict policy first;
+        // nonce enforcement requires a reviewed dynamic-rendering migration.
+        { key: "Content-Security-Policy-Report-Only", value: "script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" },
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

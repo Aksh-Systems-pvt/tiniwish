@@ -37,6 +37,14 @@ describe("Authentication & Authorization Utilities", () => {
     expect(user.role).toBe("ADMIN");
   });
 
+  it("denies an administrator with only first-factor authentication", async () => {
+    const request = new Request("http://localhost/api/test", {
+      headers: { "x-mock-user-id": "admin", "x-mock-user-email": "staff@example.test",
+        "x-mock-user-role": "ADMIN", "x-mock-user-aal": "aal1" },
+    });
+    await expect(requireRole(request, ["ADMIN"])).rejects.toThrow(ForbiddenError);
+  });
+
   it("requireRole throws ForbiddenError when role does not match", async () => {
     const request = new Request("http://localhost/api/test", {
       headers: {
