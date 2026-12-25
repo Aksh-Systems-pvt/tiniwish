@@ -42,18 +42,18 @@ class Logger {
     const entry: LogEntry = {
       timestamp: new Date().toISOString(),
       level,
-      message,
-      meta,
+      message: message.replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[redacted-email]"),
+      // Never emit arbitrary provider responses, credentials or request payloads.
+      meta: meta && typeof meta.code === "string" ? { code: meta.code } : undefined,
     };
 
     if (err instanceof Error) {
       entry.error = {
         name: err.name,
-        message: err.message,
-        stack: err.stack,
+
       };
     } else if (err) {
-      entry.meta = { ...entry.meta, rawError: err };
+      entry.error = { name: "Error" };
     }
 
     const formatted = this.formatMessage(entry);

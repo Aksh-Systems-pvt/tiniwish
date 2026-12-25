@@ -421,7 +421,6 @@ export class MedusaProductService {
         attributes,
         mrp,
         sellingPrice,
-        costPrice: null,
         stockQuantity,
         lowStockThreshold: 5,
         weightGrams: v.weight || 200,

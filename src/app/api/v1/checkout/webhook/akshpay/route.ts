@@ -1,3 +1,4 @@
+import { readBoundedBody } from "@/lib/request-body";
 import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { NextRequest, NextResponse } from "next/server";
 import { paymentService } from "@/features/payments/payment.service";
@@ -14,7 +15,7 @@ import { handleApiError } from "@/lib/api-response";
 export async function POST(request: NextRequest) {
   try {
     assertCommerceTestOnly();
-    const rawBody = await request.text();
+    const rawBody = await readBoundedBody(request);
     let payload: Record<string, unknown> = {};
 
     try {

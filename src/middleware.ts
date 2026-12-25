@@ -1,3 +1,4 @@
+import { isAllowedMutationOrigin } from "@/lib/request-origin";
 import { safeRedirectPath } from "@/lib/safe-redirect";
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
@@ -5,6 +6,13 @@ import { createServerClient } from "@supabase/ssr";
 const ADMIN_ROLES = ["ADMIN", "STORE_MANAGER", "INVENTORY_MANAGER", "ORDER_MANAGER"];
 
 export async function middleware(request: NextRequest) {
+  // API handlers own authentication; reject cross-origin browser mutations first.
+  if (request.nextUrl.pathname.startsWith("/api/")) {
+    if (!isAllowedMutationOrigin(request)) {
+      return NextResponse.json({ success: false, message: "Origin not allowed", error: { code: "FORBIDDEN" } }, { status: 403 });
+    }
+    return NextResponse.next();
+  }
   let supabaseResponse = NextResponse.next({
     request,
   });
@@ -88,9 +96,9 @@ export const config = {
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
      * - static assets (.png, .jpg, .svg, etc.)
-     * - api routes (api routes handle their own auth & errors)
+     * API routes use the origin check above.
      */
-    "/((?!_next/static|_next/image|favicon.ico|images/|icons/|api/).*)",
+    "/((?!_next/static|_next/image|favicon.ico|images/|icons/).*)",
   ],
 };
 

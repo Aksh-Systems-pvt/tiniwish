@@ -90,7 +90,7 @@ export async function GET(request: Request) {
     }
 
     if (!googleUser.email_verified) {
-      logger.warn("Google user email is not verified", { email: googleUser.email });
+      logger.warn("Google user email is not verified");
       return NextResponse.redirect(`${origin}/login?error=email_not_verified`);
     }
 
@@ -145,12 +145,13 @@ export async function GET(request: Request) {
       },
     });
 
-    logger.info(`Direct Google OAuth completed successfully for user: ${googleUser.email}`);
+    logger.info("Google OAuth completed successfully");
 
     // Direct redirect to destination (e.g. /account or /checkout)
     return NextResponse.redirect(`${origin}${nextUrl}`);
   } catch (err) {
-    logger.error("Exception handling Google OAuth callback", err);
+    try { await (await createServerSupabaseClient()).auth.signOut(); } catch { /* fail closed */ }
+    logger.error("Exception handling Google OAuth callback");
     return NextResponse.redirect(fallbackRedirect);
   }
 }

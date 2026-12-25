@@ -96,7 +96,7 @@ describe("AuthService Unit Tests", () => {
         })
       );
       expect(result.user.role).toBe(Role.CUSTOMER);
-      expect(result.session).toBeDefined();
+      expect(result).not.toHaveProperty("session");
     });
   });
 
@@ -126,7 +126,7 @@ describe("AuthService Unit Tests", () => {
         auth: {
           signInWithPassword: vi.fn().mockResolvedValueOnce({
             data: {
-              user: { id: "sb_deactivated_123" },
+              user: { id: "sb_deactivated_123", email_confirmed_at: "2026-12-25T00:00:00Z" },
               session: { access_token: "token" },
             },
             error: null,
@@ -161,6 +161,13 @@ describe("AuthService Unit Tests", () => {
       await expect(
         authService.syncOAuthUser({ id: "oauth_123", email: undefined })
       ).rejects.toThrow(UnauthorizedError);
+    });
+
+    it("does not rebind an existing account with matching email and different UID", async () => {
+      vi.mocked(userRepository.findBySupabaseUid).mockResolvedValueOnce(null);
+      vi.mocked(userRepository.findByEmail).mockResolvedValueOnce({ id: "existing", role: Role.ADMIN } as any);
+      await expect(authService.syncOAuthUser({ id: "different", email: "same@example.invalid" })).rejects.toThrow(ForbiddenError);
+      expect(userRepository.createCustomer).not.toHaveBeenCalled();
     });
 
     it("throws ForbiddenError if existing OAuth user is inactive", async () => {

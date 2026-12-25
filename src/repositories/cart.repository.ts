@@ -3,7 +3,7 @@ import { CartDTO, CartItemDTO } from "@/types/cart";
 import { calculateCartFinancials, CouponRule } from "@/lib/cart-calculations";
 import { NotFoundError, BadRequestError } from "@/lib/errors";
 import { SEED_PRODUCTS } from "@/data/seed-catalogue";
-import { logger } from "@/lib/logger";
+import { newGuestSession } from "@/lib/guest-session";
 
 const SEED_COUPONS: CouponRule[] = [
   {
@@ -88,8 +88,8 @@ export class CartRepository {
       }
 
       if (params.sessionToken) {
-        let guestCart = await prisma.cart.findUnique({
-          where: { sessionToken: params.sessionToken },
+        let guestCart = await prisma.cart.findFirst({
+          where: { sessionToken: params.sessionToken, userId: null },
           select: { id: true },
         });
 
@@ -104,12 +104,12 @@ export class CartRepository {
 
       // If neither, generate a new guest cart
       const newCart = await prisma.cart.create({
-        data: { sessionToken: `guest_${Date.now()}_${Math.random().toString(36).substring(2, 9)}` },
+        data: { sessionToken: newGuestSession() },
         select: { id: true },
       });
       return newCart.id;
-    } catch {
-      return this.getOrCreateInMemory(params);
+    } catch (error) {
+      throw error;
     }
   }
 
@@ -212,7 +212,7 @@ export class CartRepository {
       return {
         id: cart.id,
         userId: cart.userId,
-        sessionToken: cart.sessionToken,
+        sessionToken: null,
         items,
         itemCount,
         calculation,
@@ -220,8 +220,8 @@ export class CartRepository {
         hasUnavailableItems,
         updatedAt: cart.updatedAt.toISOString(),
       };
-    } catch {
-      return this.getCartInMemory(cartId);
+    } catch (error) {
+      throw error;
     }
   }
 
@@ -307,7 +307,7 @@ export class CartRepository {
       if (error instanceof NotFoundError || error instanceof BadRequestError) {
         throw error;
       }
-      return this.addItemInMemory(cartId, params);
+      throw error;
     }
   }
 
@@ -363,7 +363,7 @@ export class CartRepository {
       if (error instanceof NotFoundError || error instanceof BadRequestError) {
         throw error;
       }
-      return this.updateQuantityInMemory(cartId, itemId, quantity);
+      throw error;
     }
   }
 
@@ -380,8 +380,8 @@ export class CartRepository {
         where: { id: itemId, cartId },
       });
       return this.getCartById(cartId);
-    } catch {
-      return this.removeItemInMemory(cartId, itemId);
+    } catch (error) {
+      throw error;
     }
   }
 
@@ -418,7 +418,7 @@ export class CartRepository {
       if (error instanceof BadRequestError) {
         throw error;
       }
-      return this.applyCouponInMemory(cartId, cleanCode);
+      throw error;
     }
   }
 
@@ -436,8 +436,8 @@ export class CartRepository {
         data: { couponCode: null },
       });
       return this.getCartById(cartId);
-    } catch {
-      return this.removeCouponInMemory(cartId);
+    } catch (error) {
+      throw error;
     }
   }
 
@@ -455,8 +455,8 @@ export class CartRepository {
         prisma.cart.update({ where: { id: cartId }, data: { couponCode: null } }),
       ]);
       return this.getCartById(cartId);
-    } catch {
-      return this.clearCartInMemory(cartId);
+    } catch (error) {
+      throw error;
     }
   }
 
@@ -472,8 +472,8 @@ export class CartRepository {
     }
 
     try {
-      const guestCart = await prisma.cart.findUnique({
-        where: { sessionToken: params.guestSessionToken },
+      const guestCart = await prisma.cart.findFirst({
+        where: { sessionToken: params.guestSessionToken, userId: null },
         include: { items: true },
       });
 
@@ -528,8 +528,7 @@ export class CartRepository {
 
       return this.getCartById(userCart.id);
     } catch (err) {
-      logger.warn("Database cart merge error, using in-memory handler", { error: err });
-      return this.mergeInMemory(params);
+      throw err;
     }
   }
 
@@ -644,7 +643,7 @@ export class CartRepository {
     return {
       id: cart.id,
       userId: cart.userId,
-      sessionToken: cart.sessionToken,
+      sessionToken: null,
       items,
       itemCount,
       calculation,

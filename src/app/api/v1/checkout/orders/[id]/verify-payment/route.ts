@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@/lib/request-body";
 import { assertCommerceTestOnly } from "@/lib/commerce-containment";
 import { NextRequest } from "next/server";
 import { checkoutService } from "@/services/checkout.service";
@@ -17,7 +18,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
     assertCommerceTestOnly();
     const { id } = await params;
-    const body = await request.json().catch(() => ({}));
+    const body = await readBoundedJson(request);
     const validated = verifyPaymentSchema.parse(body);
     const authUser = await getAuthUser(request);
 

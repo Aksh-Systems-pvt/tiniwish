@@ -50,7 +50,7 @@ describe("Auth API Route Handlers Integration", () => {
           lastName: "Roy",
           role: Role.CUSTOMER,
         },
-        session: { access_token: "token_xyz" } as any,
+
         requiresEmailVerification: false,
       });
 
@@ -98,7 +98,7 @@ describe("Auth API Route Handlers Integration", () => {
           lastName: "Roy",
           role: Role.CUSTOMER,
         },
-        session: { access_token: "token_abc" } as any,
+
       });
 
       const request = new Request("http://localhost/api/auth/login", {

@@ -1,7 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { WishlistDTO, WishlistItemDTO } from "@/types/wishlist";
 import { SEED_PRODUCTS } from "@/data/seed-catalogue";
-import { logger } from "@/lib/logger";
 
 interface InMemoryWishlist {
   id: string;
@@ -42,8 +41,8 @@ export class WishlistRepository {
       }
 
       if (params.sessionToken) {
-        let guestWishlist = await prisma.wishlist.findUnique({
-          where: { sessionToken: params.sessionToken },
+        let guestWishlist = await prisma.wishlist.findFirst({
+          where: { sessionToken: params.sessionToken, userId: null },
           select: { id: true },
         });
 
@@ -58,10 +57,7 @@ export class WishlistRepository {
 
       throw new Error("Cannot resolve wishlist without userId or sessionToken");
     } catch (err) {
-      logger.error("Failed to get/create wishlist from DB, falling back to in-memory store", {
-        error: String(err),
-      });
-      return this.getOrCreateInMemory(params);
+      throw err;
     }
   }
 
@@ -110,7 +106,7 @@ export class WishlistRepository {
       });
 
       if (!dbWishlist) {
-        return this.getWishlistByIdInMemory(wishlistId);
+        throw new Error("Wishlist not found");
       }
 
       const items: WishlistItemDTO[] = dbWishlist.items.map((item) => {
@@ -154,16 +150,13 @@ export class WishlistRepository {
       return {
         id: dbWishlist.id,
         userId: dbWishlist.userId,
-        sessionToken: dbWishlist.sessionToken,
+        sessionToken: null,
         items,
         itemCount: items.length,
         updatedAt: dbWishlist.updatedAt.toISOString(),
       };
     } catch (err) {
-      logger.error("Failed to query Wishlist from DB, returning in-memory representation", {
-        error: String(err),
-      });
-      return this.getWishlistByIdInMemory(wishlistId);
+      throw err;
     }
   }
 
@@ -197,12 +190,7 @@ export class WishlistRepository {
 
       return this.getWishlistById(wishlistId);
     } catch (err) {
-      logger.error("DB addItem failed, falling back to in-memory", { error: String(err) });
-      const mem = inMemoryWishlists.get(wishlistId);
-      if (mem && !mem.productIds.includes(productId)) {
-        mem.productIds.push(productId);
-      }
-      return this.getWishlistByIdInMemory(wishlistId);
+      throw err;
     }
   }
 
@@ -229,12 +217,7 @@ export class WishlistRepository {
 
       return this.getWishlistById(wishlistId);
     } catch (err) {
-      logger.error("DB removeItem failed, falling back to in-memory", { error: String(err) });
-      const mem = inMemoryWishlists.get(wishlistId);
-      if (mem) {
-        mem.productIds = mem.productIds.filter((id) => id !== productId);
-      }
-      return this.getWishlistByIdInMemory(wishlistId);
+      throw err;
     }
   }
 
@@ -256,10 +239,8 @@ export class WishlistRepository {
         where: { wishlistId },
       });
       return this.getWishlistById(wishlistId);
-    } catch {
-      const mem = inMemoryWishlists.get(wishlistId);
-      if (mem) mem.productIds = [];
-      return this.getWishlistByIdInMemory(wishlistId);
+    } catch (err) {
+      throw err;
     }
   }
 
@@ -290,8 +271,8 @@ export class WishlistRepository {
     try {
       const userWishlistId = await this.getOrCreateWishlist({ userId });
 
-      const guestWishlist = await prisma.wishlist.findUnique({
-        where: { sessionToken: guestSessionToken },
+      const guestWishlist = await prisma.wishlist.findFirst({
+        where: { sessionToken: guestSessionToken, userId: null },
         include: { items: true },
       });
 
@@ -323,8 +304,7 @@ export class WishlistRepository {
 
       return this.getWishlistById(userWishlistId);
     } catch (err) {
-      logger.error("DB mergeGuestWishlist failed", { error: String(err) });
-      return this.getWishlist({ userId });
+      throw err;
     }
   }
 
@@ -398,7 +378,7 @@ export class WishlistRepository {
     return {
       id: mem.id,
       userId: mem.userId,
-      sessionToken: mem.sessionToken,
+      sessionToken: null,
       items,
       itemCount: items.length,
       updatedAt: mem.updatedAt.toISOString(),

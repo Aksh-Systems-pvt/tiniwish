@@ -45,7 +45,7 @@ export function apiSuccess<T>(
       message,
       data,
     },
-    { status: resolvedStatus }
+    { status: resolvedStatus, headers: { "Cache-Control": "private, no-store" } }
   );
 }
 
@@ -67,7 +67,7 @@ export function apiPaginated<T>(
         pagination,
       },
     },
-    { status }
+    { status, headers: { "Cache-Control": "private, no-store" } }
   );
 }
 
@@ -101,7 +101,7 @@ export function apiError(
       message,
       error: errorPayload,
     },
-    { status }
+    { status, headers: { "Cache-Control": "private, no-store" } }
   );
 }
 
@@ -143,25 +143,22 @@ export function handleApiError(error: unknown): NextResponse<ApiErrorResponse> {
 
   // 3. Prisma Database Errors
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
-    logger.error(`Prisma Error [${error.code}]: ${error.message}`, error);
+    logger.error("Database request error", undefined, { code: error.code });
 
     switch (error.code) {
       case "P2002": {
-        const target = (error.meta?.target as string[])?.join(", ") || "field";
-        return apiError(`Unique constraint violated for: ${target}`, "CONFLICT", 409);
+        return apiError("Resource conflict", "CONFLICT", 409);
       }
       case "P2025":
         return apiError("Requested record not found in database", "NOT_FOUND", 404);
       default:
-        return apiError("Database transaction error", "BAD_REQUEST", 400);
+        return apiError("Database request unavailable", "DATABASE_UNAVAILABLE", 503);
     }
   }
 
   // 4. Uncaught / Generic Server Errors
-  logger.error("Unhandled API Exception", error);
-  const isDevelopment = process.env.NODE_ENV === "development";
-  const message = isDevelopment && error instanceof Error ? error.message : "Internal server error";
-
-  return apiError(message, "INTERNAL_SERVER_ERROR", 500);
+  logger.error("Unhandled API exception");
+  if (error instanceof Prisma.PrismaClientInitializationError) return apiError("Database unavailable", "DATABASE_UNAVAILABLE", 503);
+  return apiError("Internal server error", "INTERNAL_SERVER_ERROR", 500);
 }
 

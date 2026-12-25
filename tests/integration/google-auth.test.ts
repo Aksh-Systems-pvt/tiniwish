@@ -136,12 +136,12 @@ describe("Direct Google OAuth 2.0 Integration", () => {
       process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3000";
 
       const validToken = "valid_secure_state_token_456";
-      mockCookieMap.set("google_oauth_state", validToken);
 
       const statePayload = Buffer.from(
         JSON.stringify({ token: validToken, next: "/checkout/payment" })
       ).toString("base64url");
 
+      mockCookieMap.set("google_oauth_state", statePayload);
       // Mock Google OAuth token exchange and userinfo responses
       const originalFetch = globalThis.fetch;
       globalThis.fetch = vi.fn().mockImplementation((url: string) => {

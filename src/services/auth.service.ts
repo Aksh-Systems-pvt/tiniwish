@@ -3,7 +3,6 @@ import { RegisterInput, LoginInput, UpdateProfileInput } from "@/validators/auth
 import { UnauthorizedError, ForbiddenError, ConflictError, NotFoundError } from "@/lib/errors";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
 
 export class AuthService {
@@ -65,7 +64,6 @@ export class AuthService {
         lastName: user.lastName,
         role: user.role,
       },
-      session: authData.session,
       requiresEmailVerification: !authData.session,
     };
   }
@@ -82,21 +80,24 @@ export class AuthService {
     });
 
     if (authError || !authData.user) {
-      logger.warn(`Failed login attempt for: ${input.email}`, { message: authError?.message });
+      logger.warn("Failed login attempt");
       throw new UnauthorizedError("Invalid email or password");
+    }
+
+    if (!authData.user.email_confirmed_at) {
+      await supabase.auth.signOut();
+      throw new ForbiddenError("Email verification required");
     }
 
     // Verify account status in database
     let user = await userRepository.findBySupabaseUid(authData.user.id);
 
-    // Auto-sync if user signed in but record not in Prisma or was seeded with another UID
+    // Never rebind an existing application identity based only on an email match.
     if (!user) {
       const existingByEmail = await userRepository.findByEmail(authData.user.email || input.email);
       if (existingByEmail) {
-        user = await prisma.user.update({
-          where: { id: existingByEmail.id },
-          data: { supabaseUid: authData.user.id },
-        });
+        await supabase.auth.signOut();
+        throw new ForbiddenError("Account identity does not match. Contact TiniWish support.");
       } else {
         user = await userRepository.createCustomer({
           supabaseUid: authData.user.id,
@@ -134,7 +135,6 @@ export class AuthService {
         lastName: user.lastName,
         role: user.role,
       },
-      session: authData.session,
     };
   }
 
@@ -152,14 +152,14 @@ export class AuthService {
   async forgotPassword(email: string, redirectTo?: string) {
     const supabase = await createServerSupabaseClient();
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-    const callbackUrl = redirectTo || `${appUrl}/reset-password`;
+    const callbackUrl = new URL("/reset-password", appUrl).toString();
 
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: callbackUrl,
     });
 
     if (error) {
-      logger.warn(`Forgot password request failed for: ${email}`, { error: error.message });
+      logger.warn("Password reset request failed");
       // To prevent account enumeration, do not throw; return standard message
     }
 
@@ -196,10 +196,7 @@ export class AuthService {
     if (!user) {
       const existingByEmail = await userRepository.findByEmail(supabaseUser.email);
       if (existingByEmail) {
-        user = await prisma.user.update({
-          where: { id: existingByEmail.id },
-          data: { supabaseUid: supabaseUser.id },
-        });
+        throw new ForbiddenError("Account identity does not match. Contact TiniWish support.");
       } else {
         const fullName = (supabaseUser.user_metadata?.full_name as string) || "";
         const parts = fullName.split(" ");

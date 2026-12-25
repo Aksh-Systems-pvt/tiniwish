@@ -20,8 +20,8 @@ export class UserRepository {
         where: { supabaseUid },
       });
     } catch (error) {
-      logger.error(`Failed to find user by supabaseUid: ${supabaseUid}`, error);
-      return null;
+      logger.error("Failed to find user by Supabase identity");
+      throw error;
     }
   }
 
@@ -34,8 +34,8 @@ export class UserRepository {
         where: { email: email.toLowerCase().trim() },
       });
     } catch (error) {
-      logger.error(`Failed to find user by email: ${email}`, error);
-      return null;
+      logger.error("Failed to find user by email");
+      throw error;
     }
   }
 
@@ -48,14 +48,14 @@ export class UserRepository {
         where: { id },
       });
     } catch (error) {
-      logger.error(`Failed to find user by id: ${id}`, error);
-      return null;
+      logger.error("Failed to find user by ID");
+      throw error;
     }
   }
 
   /**
    * Finds a user by internal ID with associated addresses, complete orders, and counts.
-   * Auto-associates any past orders matched by customer email.
+   * Only immutable verified user ownership grants access to orders.
    */
   async findByIdWithDetails(id: string) {
     try {
@@ -77,31 +77,17 @@ export class UserRepository {
 
       if (!user) return null;
 
-      // Find all orders for this user by userId OR customerEmail (case-insensitive)
       const orders = await prisma.order.findMany({
-        where: {
-          OR: [
-            { userId: user.id },
-            { customerEmail: { equals: user.email, mode: "insensitive" } },
-          ],
-        },
+        where: { userId: user.id },
         orderBy: { createdAt: "desc" },
-        include: {
-          items: true,
-          payments: true,
+        select: {
+          id: true, orderNumber: true, status: true, totalAmount: true, createdAt: true,
+          items: { select: {
+            id: true, productTitle: true, variantTitle: true, sku: true,
+            sellingPrice: true, unitPrice: true, totalPrice: true, quantity: true, imageUrlSnapshot: true,
+          } },
         },
       });
-
-      // Auto-heal any orders with matching customer email that lacked userId
-      const unlinkedIds = orders.filter((o) => !o.userId).map((o) => o.id);
-      if (unlinkedIds.length > 0) {
-        prisma.order
-          .updateMany({
-            where: { id: { in: unlinkedIds } },
-            data: { userId: user.id },
-          })
-          .catch((err) => logger.warn("Failed to auto-heal order userIds", { err }));
-      }
 
       return {
         ...user,
@@ -112,8 +98,8 @@ export class UserRepository {
         },
       };
     } catch (error) {
-      logger.error(`Failed to find user with details: ${id}`, error);
-      return null;
+      logger.error("Failed to retrieve user details");
+      throw error;
     }
   }
 

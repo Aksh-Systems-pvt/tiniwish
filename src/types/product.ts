@@ -6,7 +6,6 @@ export interface ProductVariantDTO {
   attributes: Record<string, string>; // e.g. { finish: "18K Gold Plated", size: "Adjustable" }
   mrp: number;
   sellingPrice: number;
-  costPrice?: number | null;
   stockQuantity: number;
   lowStockThreshold: number;
   weightGrams: number;
