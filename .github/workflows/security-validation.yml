@@ -55,5 +55,5 @@ jobs:
       - run: npm run build:packages
       - run: npx tsc --noEmit --incremental false
       - run: npm test
-      - name: Block high and critical production dependency advisories
-        run: npm audit --omit=dev --audit-level=high
+      - name: Block high and critical dependency advisories
+        run: npm audit --audit-level=high
